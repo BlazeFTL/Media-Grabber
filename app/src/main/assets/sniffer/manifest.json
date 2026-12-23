@@ -1,0 +1,4 @@
+{"manifest_version":2,"name":"sniffer","version":"1.0",
+"browser_specific_settings":{"gecko":{"id":"sniffer@blaze.grab"}},
+"permissions":["webRequest","<all_urls>","nativeMessaging","geckoViewAddons"],
+"background":{"scripts":["bg.js"]}}
