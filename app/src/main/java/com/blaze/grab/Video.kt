@@ -1,79 +1,139 @@
 package com.blaze.grab
 
 import android.app.*
-import android.content.Context
 import android.content.Intent
-import android.os.Environment
-import com.yausername.ffmpeg.FFmpeg
-import com.yausername.youtubedl_android.YoutubeDL
-import com.yausername.youtubedl_android.YoutubeDLRequest
-import kotlinx.coroutines.*
+import android.media.*
+import android.os.*
+import androidx.compose.runtime.mutableStateListOf
 import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.ConcurrentHashMap
+import java.nio.ByteBuffer
+import java.util.concurrent.*
 import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import kotlin.concurrent.thread
 
-data class Quality(val label: String, val format: String, val source: String, val bytes: Long)
+data class Video(val url: String, val audio: String?, val page: String, val headers: String, val height: Int, val bytes: Long, val hls: Boolean)
 
-object Ytdl {
-    private var ready = false
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val cache = ConcurrentHashMap<String, Deferred<List<Quality>>>()
-
-    @Synchronized fun init(c: Context) {
-        if (ready) return
-        YoutubeDL.getInstance().init(c)
-        FFmpeg.getInstance().init(c)
-        ready = true
+object Http {
+    fun open(url: String, headers: String, method: String = "GET"): HttpURLConnection {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 10000
+        c.readTimeout = 20000
+        c.requestMethod = method
+        val json = JSONObject(headers)
+        json.keys().forEach { c.setRequestProperty(it, json.getString(it)) }
+        if (c.responseCode !in 200..299) error("HTTP ${c.responseCode}")
+        return c
     }
 
-    suspend fun qualities(c: Context, url: String, referer: String): List<Quality> {
-        val job = cache.getOrPut(url) { scope.async { fetch(c.applicationContext, url, referer) } }
-        return try { job.await() } catch (e: Exception) { cache.remove(url, job); throw e }
-    }
-
-    private fun fetch(c: Context, url: String, referer: String): List<Quality> {
-        init(c)
-        val req = YoutubeDLRequest(url)
-        req.addOption("-J")
-        req.addOption("--no-playlist")
-        req.addOption("--no-check-formats")
-        req.addOption("--socket-timeout", "15")
-        req.addOption("--add-header", "Referer:$referer")
-        val json = JSONObject(YoutubeDL.getInstance().execute(req, null, null).out)
-        val all = (json.optJSONArray("formats")?.let { a -> List(a.length()) { a.getJSONObject(it) } } ?: listOf(json))
-            .filter { it.optString("ext") != "mhtml" }
-        var seconds = json.optDouble("duration", 0.0)
-        if (seconds <= 0) seconds = all.firstOrNull { "m3u8" in it.optString("protocol") }
-            ?.let { hlsSeconds(it.optString("url"), referer) } ?: 0.0
-        fun size(f: JSONObject) = f.optLong("filesize").takeIf { it > 0 }
-            ?: f.optLong("filesize_approx").takeIf { it > 0 }
-            ?: (f.optDouble("tbr", 0.0) * 125 * seconds).toLong()
-        val (audio, video) = all.partition { it.optString("vcodec") == "none" }
-        val audioSize = audio.maxOfOrNull { size(it) } ?: 0L
-        val list = video.groupBy { it.optInt("height") }.toSortedMap(reverseOrder()).map { (height, group) ->
-            val f = group.last()
-            val id = f.optString("format_id", "best")
-            val silent = f.optString("acodec") == "none"
-            val bytes = size(f)
-            Quality(
-                (if (height > 0) "${height}p" else "Video") + " " + f.optString("ext").uppercase(),
-                if (silent) "$id+bestaudio/$id" else id, url,
-                if (silent && bytes > 0) bytes + audioSize else bytes)
+    fun bytes(url: String, headers: String): ByteArray {
+        var last: Exception? = null
+        repeat(3) {
+            try { return open(url, headers).inputStream.use { it.readBytes() } } catch (e: Exception) { last = e }
         }
-        return if (audio.isEmpty()) list else list + Quality("Audio only", "bestaudio", url, audioSize)
+        throw last!!
     }
 
-    private fun hlsSeconds(url: String, referer: String): Double = runCatching {
-        val c = URL(url).openConnection()
-        c.setRequestProperty("Referer", referer)
-        c.connectTimeout = 5000
-        c.readTimeout = 5000
-        c.getInputStream().bufferedReader().useLines { lines ->
-            lines.filter { it.startsWith("#EXTINF:") }.sumOf { it.substring(8).substringBefore(',').toDouble() }
+    fun text(url: String, headers: String) = String(bytes(url, headers))
+}
+
+class Segment(val url: String, val seconds: Double, val key: String?, val iv: ByteArray)
+
+object Hls {
+    fun lines(text: String) = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    fun resolve(base: String, ref: String) = URL(URL(base), ref).toString()
+    fun attr(line: String, name: String) =
+        Regex("[:,]$name=(\"[^\"]*\"|[^,]*)").find(line)?.groupValues?.get(1)?.trim('"')
+
+    fun segments(url: String, text: String): Pair<String?, List<Segment>> {
+        var head: String? = null
+        var key: String? = null
+        var iv: String? = null
+        var sequence = 0L
+        var seconds = 0.0
+        val list = mutableListOf<Segment>()
+        for (line in lines(text)) when {
+            line.startsWith("#EXT-X-BYTERANGE") -> error("Byte-range HLS not supported")
+            line.startsWith("#EXT-X-MEDIA-SEQUENCE:") -> sequence = line.substringAfter(':').toLong()
+            line.startsWith("#EXT-X-KEY") -> {
+                val method = attr(line, "METHOD")
+                if (method != "NONE" && method != "AES-128") error("DRM stream")
+                key = if (method == "NONE") null else resolve(url, attr(line, "URI")!!)
+                iv = attr(line, "IV")
+            }
+            line.startsWith("#EXT-X-MAP") -> head = resolve(url, attr(line, "URI")!!)
+            line.startsWith("#EXTINF:") -> seconds = line.substring(8).substringBefore(',').toDouble()
+            !line.startsWith("#") -> {
+                val vector = iv?.drop(2)?.padStart(32, '0')?.chunked(2)?.map { it.toInt(16).toByte() }?.toByteArray()
+                    ?: ByteBuffer.allocate(16).putLong(8, sequence).array()
+                list.add(Segment(resolve(url, line), seconds, key, vector))
+                sequence++
+            }
         }
-    }.getOrDefault(0.0)
+        return head to list
+    }
+}
+
+object Detector {
+    val videos = mutableStateListOf<Video>()
+    private val variants = ConcurrentHashMap.newKeySet<String>()
+    private val pool = Executors.newFixedThreadPool(4)
+    private val main = Handler(Looper.getMainLooper())
+    private fun path(url: String) = url.substringBefore('?')
+
+    fun found(url: String, page: String, headers: String, hls: Boolean, size: Long) {
+        pool.execute { runCatching {
+            if (hls) inspect(url, page, headers) else put(Video(url, null, page, headers, 0, size, false))
+        } }
+    }
+
+    private fun put(v: Video) = main.post {
+        if (path(v.url) !in variants) {
+            videos.removeAll { path(it.url) == path(v.url) }
+            videos.add(0, v)
+            if (videos.size > 60) videos.removeAt(videos.lastIndex)
+        }
+    }
+
+    private fun inspect(url: String, page: String, headers: String) {
+        val text = Http.text(url, headers)
+        val lines = Hls.lines(text)
+        if (lines.none { it.startsWith("#EXT-X-STREAM-INF") }) {
+            val segments = Hls.segments(url, text).second
+            if (segments.isEmpty()) return
+            val sample = segments[segments.size / 2]
+            val length = runCatching { Http.open(sample.url, headers, "HEAD").contentLengthLong }.getOrDefault(-1L)
+            val total = segments.sumOf { it.seconds }
+            val bytes = if (length > 0 && sample.seconds > 0) (length * total / sample.seconds).toLong() else 0L
+            val height = Regex("(\\d{3,4})x(\\d{3,4})").find(url)?.destructured?.let { (w, h) -> minOf(w.toInt(), h.toInt()) }
+                ?: Regex("(\\d{3,4})p").find(path(url))?.groupValues?.get(1)?.toInt() ?: 0
+            put(Video(url, null, page, headers, height, bytes, true))
+            return
+        }
+        val audio = lines.filter { it.startsWith("#EXT-X-MEDIA:") && Hls.attr(it, "TYPE") == "AUDIO" && Hls.attr(it, "URI") != null }
+            .sortedBy { Hls.attr(it, "DEFAULT") == "YES" }
+            .associate { Hls.attr(it, "GROUP-ID") to Hls.resolve(url, Hls.attr(it, "URI")!!) }
+        val entries = lines.indices.filter { lines[it].startsWith("#EXT-X-STREAM-INF") && it + 1 < lines.size }
+            .map { lines[it] to Hls.resolve(url, lines[it + 1]) }
+        val first = entries.first().second
+        val seconds = Hls.segments(first, Http.text(first, headers)).second.sumOf { it.seconds }
+        val list = entries.map { (info, link) ->
+            val height = Hls.attr(info, "RESOLUTION")?.split('x')?.minOf { it.toInt() } ?: 0
+            val rate = (Hls.attr(info, "AVERAGE-BANDWIDTH") ?: Hls.attr(info, "BANDWIDTH"))?.toLong() ?: 0L
+            Video(link, audio[Hls.attr(info, "AUDIO")], page, headers, height, (rate * seconds / 8).toLong(), true)
+        }.distinctBy { it.height to it.bytes }
+        val paths = entries.map { path(it.second) } + audio.values.map { path(it) }
+        variants.addAll(paths)
+        main.post {
+            videos.removeAll { path(it.url) in paths }
+            videos.addAll(0, list)
+        }
+    }
 }
 
 class DownloadService : Service() {
@@ -85,34 +145,137 @@ class DownloadService : Service() {
             .setContentTitle(text).setOnlyAlertOnce(true)
             .apply { if (percent >= 0) setProgress(100, percent, false) }.build()
 
+    private fun target(name: String, ext: String): File {
+        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val clean = name.replace(Regex("[\\\\/:*?\"<>|\\n]"), "_").take(80)
+        var file = File(dir, "$clean.$ext")
+        var n = 1
+        while (file.exists()) file = File(dir, "$clean (${n++}).$ext")
+        return file
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("dl", "Downloads", NotificationManager.IMPORTANCE_LOW))
         startForeground(1, note("Downloads running"))
         val url = intent?.getStringExtra("url") ?: return START_NOT_STICKY
-        val format = intent.getStringExtra("format") ?: "best"
-        val referer = intent.getStringExtra("referer") ?: url
+        val audio = intent.getStringExtra("audio")
+        val headers = intent.getStringExtra("headers") ?: "{}"
+        val name = intent.getStringExtra("name") ?: "video"
+        val hls = intent.getBooleanExtra("hls", false)
         active.incrementAndGet()
         thread {
             val id = startId + 1
+            val progress = { p: Int -> manager.notify(id, note(name, p)) }
             val result = runCatching {
-                Ytdl.init(applicationContext)
-                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).path
-                val req = YoutubeDLRequest(url)
-                req.addOption("-f", format)
-                req.addOption("-o", "$dir/%(title).80B [%(height|)s %(id).8B].%(ext)s")
-                req.addOption("--merge-output-format", "mp4")
-                req.addOption("--no-playlist")
-                req.addOption("--no-mtime")
-                req.addOption("--add-header", "Referer:$referer")
-                YoutubeDL.getInstance().execute(req, "dl$startId", { p: Float, _: Long, _: String ->
-                    manager.notify(id, note("Downloading", p.toInt()))
-                })
+                val saved = if (hls) saveHls(id, url, audio, headers, name, progress) else saveFile(url, headers, name, progress)
+                MediaScannerConnection.scanFile(this, saved.map { it.path }.toTypedArray(), null, null)
             }
-            manager.notify(id, note(if (result.isSuccess) "Saved to Downloads"
-                else "Failed: ${result.exceptionOrNull()?.message?.takeLast(120)}"))
+            manager.notify(id, note(if (result.isSuccess) "Saved: $name" else "Failed: ${result.exceptionOrNull()?.message?.take(120)}"))
             if (active.decrementAndGet() == 0) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
         }
         return START_NOT_STICKY
+    }
+
+    private fun saveFile(url: String, headers: String, name: String, progress: (Int) -> Unit): List<File> {
+        val out = target(name, if (url.substringBefore('?').endsWith(".webm")) "webm" else "mp4")
+        val connection = Http.open(url, headers)
+        val total = connection.contentLengthLong
+        var done = 0L
+        var shown = -1
+        connection.inputStream.use { input -> out.outputStream().use { output ->
+            val buffer = ByteArray(1 shl 16)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                output.write(buffer, 0, n)
+                done += n
+                val percent = if (total > 0) (done * 100 / total).toInt() else 0
+                if (percent != shown) { shown = percent; progress(percent) }
+            }
+        } }
+        if (total > 0 && done < total) error("Incomplete download")
+        return listOf(out)
+    }
+
+    private fun stream(url: String, headers: String, into: File, progress: (Int) -> Unit): Boolean {
+        val (head, segments) = Hls.segments(url, Http.text(url, headers))
+        val keys = ConcurrentHashMap<String, ByteArray>()
+        val pool = Executors.newFixedThreadPool(8)
+        try {
+            into.outputStream().use { out ->
+                head?.let { out.write(Http.bytes(it, headers)) }
+                var done = 0
+                segments.chunked(8).forEach { chunk ->
+                    val jobs = chunk.map { s -> Callable {
+                        val data = Http.bytes(s.url, headers)
+                        if (s.key == null) data else {
+                            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+                            val key = keys.getOrPut(s.key) { Http.bytes(s.key, headers) }
+                            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(s.iv))
+                            cipher.doFinal(data)
+                        }
+                    } }
+                    pool.invokeAll(jobs).forEach { out.write(it.get()) }
+                    done += chunk.size
+                    progress(done * 100 / segments.size)
+                }
+            }
+        } finally { pool.shutdown() }
+        return head != null
+    }
+
+    private fun saveHls(id: Int, url: String, audio: String?, headers: String, name: String, progress: (Int) -> Unit): List<File> {
+        val video = File(externalCacheDir, "$id.video")
+        val sound = audio?.let { File(externalCacheDir, "$id.audio") }
+        try {
+            val fragmented = stream(url, headers, video, progress)
+            if (audio != null && sound != null) stream(audio, headers, sound) {}
+            val inputs = listOfNotNull(video, sound)
+            val out = target(name, "mp4")
+            return try {
+                remux(inputs, out)
+                listOf(out)
+            } catch (e: Exception) {
+                out.delete()
+                inputs.mapIndexed { i, f ->
+                    f.copyTo(target(if (i == 0) name else "$name audio", if (fragmented) "mp4" else "ts"), true)
+                }
+            }
+        } finally {
+            video.delete()
+            sound?.delete()
+        }
+    }
+
+    private fun remux(inputs: List<File>, out: File) {
+        val muxer = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        val sources = mutableListOf<MediaExtractor>()
+        try {
+            val tracks = inputs.map { file ->
+                val source = MediaExtractor().also { sources.add(it); it.setDataSource(file.path) }
+                (0 until source.trackCount).filter {
+                    val mime = source.getTrackFormat(it).getString(MediaFormat.KEY_MIME) ?: ""
+                    mime.startsWith("video/") || mime.startsWith("audio/")
+                }.associateWith { source.selectTrack(it); muxer.addTrack(source.getTrackFormat(it)) }
+            }
+            muxer.start()
+            val buffer = ByteBuffer.allocate(8 shl 20)
+            val info = MediaCodec.BufferInfo()
+            sources.zip(tracks).forEach { (source, map) ->
+                while (true) {
+                    val n = source.readSampleData(buffer, 0)
+                    if (n < 0) break
+                    val key = source.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
+                    info.set(0, n, source.sampleTime, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                    muxer.writeSampleData(map.getValue(source.sampleTrackIndex), buffer, info)
+                    source.advance()
+                }
+            }
+            muxer.stop()
+        } finally {
+            sources.forEach { it.release() }
+            muxer.release()
+        }
     }
 }

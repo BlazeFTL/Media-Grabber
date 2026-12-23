@@ -28,9 +28,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.yausername.youtubedl_android.YoutubeDL
 import org.mozilla.geckoview.GeckoView
-import kotlin.concurrent.thread
 
 private val Light = lightColorScheme(
     primary = Color(0xFF006C5B), primaryContainer = Color(0xFF9CF2DB), onPrimaryContainer = Color(0xFF00201A),
@@ -42,7 +40,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(state)
         Engine.start(this)
         if (Engine.tabs.isEmpty()) { Engine.newTab(); intent?.dataString?.let { Engine.load(it) } }
-        thread { runCatching { Ytdl.init(applicationContext); YoutubeDL.getInstance().updateYoutubeDL(applicationContext) } }
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 0)
         setContent { MaterialTheme(colorScheme = Light) { Browser() } }
     }
@@ -60,11 +57,8 @@ fun Browser() {
     val focus = LocalFocusManager.current
     var sheet by remember { mutableStateOf("") }
     var text by remember(tab, tab.url) { mutableStateOf(tab.url) }
-    val found = Engine.media.filter { it.page == tab.url }
+    val found = Detector.videos.filter { it.page == tab.url }.sortedByDescending { it.height }
 
-    LaunchedEffect(tab.url, found.isNotEmpty()) {
-        if (found.isNotEmpty()) runCatching { Ytdl.qualities(context, tab.url, tab.url) }
-    }
     BackHandler(tab.url.isNotEmpty() || Engine.tabs.size > 1) {
         when {
             Engine.fullscreen -> tab.session.exitFullScreen()
@@ -82,7 +76,10 @@ fun Browser() {
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                     placeholder = { Text("Search or enter address") },
                     leadingIcon = { Icon(Icons.Rounded.Search, null) },
-                    trailingIcon = { IconButton({ tab.session.reload() }) { Icon(Icons.Rounded.Refresh, "Reload") } },
+                    trailingIcon = { Row {
+                        IconButton({ tab.session.reload() }) { Icon(Icons.Rounded.Refresh, "Reload") }
+                        TextButton({ Engine.openUbo(context) }) { Text("uBO") }
+                    } },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
                     keyboardActions = KeyboardActions(onGo = { focus.clearFocus(); Engine.load(text) }),
                     colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
@@ -98,7 +95,7 @@ fun Browser() {
                     TextButton({ sheet = "tabs" }) { Text("Tabs ${Engine.tabs.size}") }
                 },
                 floatingActionButton = {
-                    if (tab.url.isNotEmpty()) ExtendedFloatingActionButton({ sheet = "download" }) {
+                    if (found.isNotEmpty()) ExtendedFloatingActionButton({ sheet = "download" }) {
                         Text(if (found.isEmpty()) "Download" else "Download (${found.size})")
                     }
                 })
@@ -113,36 +110,20 @@ fun Browser() {
     }
 
     if (sheet == "download") ModalBottomSheet({ sheet = "" }) {
-        val page = remember { tab.url }
-        var source by remember { mutableStateOf(page) }
-        var list by remember { mutableStateOf<List<Quality>?>(null) }
-        var error by remember { mutableStateOf("") }
-        LaunchedEffect(source) {
-            list = null; error = ""
-            runCatching { Ytdl.qualities(context, source, page) }
-                .recoverCatching { e -> Ytdl.qualities(context, found.firstOrNull()?.url ?: throw e, page) }
-                .onSuccess { list = it }
-                .onFailure { error = it.message?.takeLast(200) ?: "No video found" }
-        }
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             Text("Choose quality", Modifier.padding(16.dp), style = MaterialTheme.typography.titleLarge)
-            if (error.isNotEmpty()) Text(error, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
-            else if (list == null) LinearProgressIndicator(Modifier.fillMaxWidth().padding(16.dp))
-            list?.forEach { q ->
+            found.forEach { v ->
+                val label = if (v.height > 0) "${v.height}p" else "Video"
                 ListItem(
-                    headlineContent = { Text(q.label) },
-                    trailingContent = { Text(if (q.bytes > 0) "≈ " + Formatter.formatShortFileSize(context, q.bytes) else "Size unknown") },
+                    headlineContent = { Text(label) },
+                    supportingContent = { Text((if (v.hls) "HLS, " else "File, ") + android.net.Uri.parse(v.url).host, maxLines = 1) },
+                    trailingContent = { Text(if (v.bytes > 0) "≈ " + Formatter.formatShortFileSize(context, v.bytes) else "Size unknown") },
                     modifier = Modifier.clickable {
                         context.startForegroundService(Intent(context, DownloadService::class.java)
-                            .putExtra("url", q.source).putExtra("format", q.format).putExtra("referer", page))
+                            .putExtra("url", v.url).putExtra("audio", v.audio).putExtra("headers", v.headers)
+                            .putExtra("hls", v.hls).putExtra("name", "${tab.title} $label"))
                         sheet = ""
                     })
-            }
-            found.forEach { m ->
-                ListItem(
-                    headlineContent = { Text("Detected stream " + if (m.size > 0) Formatter.formatShortFileSize(context, m.size) else "") },
-                    supportingContent = { Text(m.url, maxLines = 2) },
-                    modifier = Modifier.clickable { source = m.url })
             }
         }
     }
@@ -175,11 +156,13 @@ fun Browser() {
 
 @Composable
 fun Home() {
+    val context = LocalContext.current
     val sites = listOf("YouTube" to "m.youtube.com", "Facebook" to "m.facebook.com", "Instagram" to "instagram.com",
         "Vimeo" to "vimeo.com", "Dailymotion" to "dailymotion.com", "X" to "x.com")
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), Arrangement.spacedBy(12.dp)) {
         Text("Grab", style = MaterialTheme.typography.displayMedium, color = MaterialTheme.colorScheme.primary)
         Text("Open a video page, then tap Download.")
+        OutlinedButton({ Engine.openUbo(context) }, Modifier.fillMaxWidth()) { Text("uBlock Origin filter lists") }
         sites.chunked(2).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 row.forEach { (name, url) ->

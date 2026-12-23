@@ -2,6 +2,7 @@ package com.blaze.grab
 
 import android.content.Context
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.runtime.*
 import org.json.JSONObject
 import org.mozilla.geckoview.*
@@ -14,14 +15,14 @@ class Tab(val session: GeckoSession) {
     var back by mutableStateOf(false)
     var forward by mutableStateOf(false)
 }
-data class Media(val url: String, val page: String, val size: Long)
 class Popup(val url: String, val from: String, val done: (Boolean) -> Unit)
 
 object Engine {
     private lateinit var runtime: GeckoRuntime
     val tabs = mutableStateListOf<Tab>()
     var current by mutableStateOf<Tab?>(null)
-    val media = mutableStateListOf<Media>()
+    private var ubo: String? = null
+    private var uboError = "still loading"
     var popup by mutableStateOf<Popup?>(null)
     var fullscreen by mutableStateOf(false)
     private val muted = mutableSetOf<String>()
@@ -32,15 +33,12 @@ object Engine {
         runtime = GeckoRuntime.create(c.applicationContext)
         val ext = runtime.webExtensionController
         ext.ensureBuiltIn("resource://android/assets/ubo/", "uBlock0@raymondhill.net")
+            .accept({ ubo = it?.metaData?.optionsPageUrl }, { uboError = it?.message ?: "failed to load" })
         ext.ensureBuiltIn("resource://android/assets/sniffer/", "sniffer@blaze.grab").accept { e ->
             e?.setMessageDelegate(object : WebExtension.MessageDelegate {
                 override fun onMessage(nativeApp: String, message: Any, sender: WebExtension.MessageSender): GeckoResult<Any>? {
                     val j = message as? JSONObject ?: return null
-                    val url = j.getString("url")
-                    if (media.none { it.url == url }) {
-                        media.add(0, Media(url, j.optString("page"), j.optLong("size")))
-                        if (media.size > 40) media.removeAt(media.lastIndex)
-                    }
+                    Detector.found(j.getString("url"), j.optString("page"), j.optString("headers", "{}"), j.optBoolean("hls"), j.optLong("size"))
                     return null
                 }
             }, "browser")
@@ -66,6 +64,7 @@ object Engine {
             override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) { t.back = canGoBack }
             override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) { t.forward = canGoForward }
             override fun onLoadRequest(session: GeckoSession, request: NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? {
+                if (t.url.startsWith("moz-extension:")) return null
                 val newWindow = request.target == NavigationDelegate.TARGET_WINDOW_NEW
                 val hijack = !request.hasUserGesture && !request.isDirectNavigation && !request.isRedirect &&
                     t.url.isNotEmpty() && host(request.uri) != host(t.url)
@@ -109,6 +108,12 @@ object Engine {
         tabs.remove(t)
         if (current == t) { current = null; if (tabs.isEmpty()) newTab() else select(tabs.last()) }
         t.session.close()
+    }
+
+    fun openUbo(c: Context) {
+        val url = ubo ?: return Toast.makeText(c, "uBlock: $uboError", Toast.LENGTH_LONG).show()
+        newTab()
+        load(url)
     }
 
     fun load(input: String) {
