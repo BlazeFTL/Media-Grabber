@@ -3,12 +3,15 @@ package com.blaze.grab
 import android.app.*
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.media.*
 import android.net.Uri
 import android.os.*
 import android.text.format.Formatter
 import androidx.compose.runtime.*
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.RandomAccessFile
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
@@ -39,7 +42,7 @@ object Http {
 
     fun bytes(url: String, headers: String, read: (Int) -> Unit = {}): ByteArray {
         var last: Exception? = null
-        repeat(3) {
+        repeat(Config["retries"] + 1) {
             var got = 0
             try {
                 return open(url, headers).inputStream.use { input ->
@@ -187,6 +190,31 @@ object Downloads {
     val jobs = mutableStateListOf<Download>()
     private val last = AtomicInteger(1)
     fun next() = last.incrementAndGet()
+    private var prefs: SharedPreferences? = null
+
+    fun load(c: Context) {
+        if (prefs != null) return
+        val p = c.getSharedPreferences("downloads", Context.MODE_PRIVATE)
+        prefs = p
+        val list = JSONArray(p.getString("done", "[]"))
+        for (i in 0 until list.length()) {
+            val o = list.getJSONObject(i)
+            jobs.add(Download(next(), o.getString("name"), Intent()).also {
+                it.running = false
+                it.status = "Saved"
+                it.bytes = o.getLong("bytes")
+                it.file = Uri.parse(o.getString("uri"))
+            })
+        }
+    }
+
+    fun save() {
+        val list = JSONArray()
+        jobs.filter { it.status == "Saved" && it.file != null }.forEach {
+            list.put(JSONObject().put("name", it.name).put("bytes", it.bytes).put("uri", it.file.toString()))
+        }
+        prefs?.edit()?.putString("done", list.toString())?.apply()
+    }
 }
 
 class DownloadService : Service() {
@@ -245,9 +273,19 @@ class DownloadService : Service() {
                 job.bytes = size
                 manager.notify(job.id, note(job.name, p, job.id, job.detail(this)))
             }
+            job.status = "Queued"
+            job.percent = -1
+            var slot = false
+            while (!slot && !job.cancelled) {
+                slot = Config.acquire()
+                if (!slot) Thread.sleep(500)
+            }
             val result = runCatching {
+                if (job.cancelled) error("Cancelled")
+                job.status = "Downloading"
                 if (hls) saveHls(job, url, audio, headers, progress) else saveFile(job, url, headers, progress)
             }
+            if (slot) Config.release()
             job.running = false
             job.status = when {
                 result.isSuccess -> "Saved"
@@ -259,6 +297,7 @@ class DownloadService : Service() {
             result.getOrNull()?.let { saved ->
                 MediaScannerConnection.scanFile(applicationContext, saved.map { it.path }.toTypedArray(), null) { _, uri ->
                     if (job.file == null) job.file = uri
+                    main.post { Downloads.save() }
                 }
             }
             if (active.decrementAndGet() == 0) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
@@ -269,24 +308,48 @@ class DownloadService : Service() {
     private fun saveFile(job: Download, url: String, headers: String, progress: (Int, Long) -> Unit): List<File> {
         val out = target(job.name, if (url.substringBefore('?').endsWith(".webm")) "webm" else "mp4")
         try {
-            val connection = Http.open(url, headers)
-            val total = connection.contentLengthLong
-            var done = 0L
+            fun ranged(a: Long, b: Long) = Http.open(url, JSONObject(headers).put("Range", "bytes=$a-$b").toString())
+            val parts = Config["connections"]
+            val length = if (parts < 2) null else runCatching {
+                val c = ranged(0, 0)
+                c.getHeaderField("Content-Range")?.substringAfter('/')?.toLongOrNull().also { c.disconnect() }
+            }.getOrNull()?.takeIf { it > 0 }
+            val single = if (length == null) Http.open(url, headers) else null
+            val total = length ?: single!!.contentLengthLong
+            val done = AtomicLong()
             var shown = 0L
-            progress(if (total > 0) 0 else -1, 0L)
-            connection.inputStream.use { input -> out.outputStream().use { output ->
-                val buffer = ByteArray(1 shl 16)
-                while (true) {
-                    if (job.cancelled) error("Cancelled")
-                    val n = input.read(buffer)
-                    if (n < 0) break
-                    output.write(buffer, 0, n)
-                    done += n
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - shown >= 500) { shown = now; progress(if (total > 0) (done * 100 / total).toInt() else -1, done) }
+            fun pump(connection: HttpURLConnection, file: RandomAccessFile) {
+                connection.inputStream.use { input ->
+                    val buffer = ByteArray(1 shl 16)
+                    while (true) {
+                        if (job.cancelled) error("Cancelled")
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        file.write(buffer, 0, n)
+                        Config.throttle(n)
+                        val sum = done.addAndGet(n.toLong())
+                        synchronized(done) {
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - shown >= 500) { shown = now; progress(if (total > 0) (sum * 100 / total).toInt() else -1, sum) }
+                        }
+                    }
                 }
-            } }
-            if (total > 0 && done < total) error("Incomplete download")
+            }
+            progress(if (total > 0) 0 else -1, 0L)
+            if (length != null) {
+                RandomAccessFile(out, "rw").use { it.setLength(length) }
+                val size = (length + parts - 1) / parts
+                val pool = Executors.newFixedThreadPool(parts)
+                try {
+                    pool.invokeAll((0L until length step size).map { start -> Callable {
+                        val c = ranged(start, minOf(start + size, length) - 1)
+                        if (c.responseCode != 206) error("Range refused")
+                        RandomAccessFile(out, "rw").use { it.seek(start); pump(c, it) }
+                    } }).forEach { it.get() }
+                } finally { pool.shutdownNow() }
+            } else RandomAccessFile(out, "rw").use { pump(single!!, it) }
+            if (total > 0 && done.get() < total) error("Incomplete download")
+            job.bytes = done.get()
         } catch (e: Exception) {
             out.delete()
             throw e
@@ -297,7 +360,8 @@ class DownloadService : Service() {
     private fun stream(job: Download, url: String, headers: String, into: File, progress: (Int, Long) -> Unit): Boolean {
         val (head, segments) = Hls.segments(url, Http.text(url, headers))
         val keys = ConcurrentHashMap<String, ByteArray>()
-        val pool = Executors.newFixedThreadPool(8)
+        val parts = Config["connections"]
+        val pool = Executors.newFixedThreadPool(parts)
         val base = job.bytes
         val received = AtomicLong()
         val finished = AtomicInteger()
@@ -313,13 +377,14 @@ class DownloadService : Service() {
         val read = { n: Int ->
             if (job.cancelled) error("Cancelled")
             received.addAndGet(n.toLong())
+            if (n > 0) Config.throttle(n)
             report()
         }
         try {
             report(true)
             into.outputStream().use { out ->
                 head?.let { out.write(Http.bytes(it, headers)) }
-                segments.chunked(8).forEach { chunk ->
+                segments.chunked(parts).forEach { chunk ->
                     if (job.cancelled) error("Cancelled")
                     val calls = chunk.map { s -> Callable {
                         if (job.cancelled) error("Cancelled")

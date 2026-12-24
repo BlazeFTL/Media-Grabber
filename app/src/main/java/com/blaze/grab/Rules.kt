@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -59,6 +59,7 @@ fun PopupDialog() {
     val wide = Modifier.fillMaxWidth()
     AlertDialog(
         onDismissRequest = { p.done(false) },
+        icon = { Icon(Icons.Rounded.Block, null) },
         title = { Text("Popup blocked") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(p.url, maxLines = 4, overflow = TextOverflow.Ellipsis)
@@ -66,37 +67,11 @@ fun PopupDialog() {
         } },
         confirmButton = {
             Column(wide, Arrangement.spacedBy(4.dp)) {
-                Button({ Rules.set(name, false); p.done(false) }, wide) { Text("Always Block") }
-                FilledTonalButton({ p.done(false) }, wide) { Text("Block") }
-                FilledTonalButton({ p.done(true) }, wide) { Text("Allow Once") }
-                OutlinedButton({ Rules.set(name, true); p.done(true) }, wide) { Text("Always Allow") }
+                Button({ Rules.set(name, false); p.done(false) }, wide) { Label(Icons.Rounded.Block, "Always Block") }
+                FilledTonalButton({ p.done(false) }, wide) { Label(Icons.Rounded.Close, "Block") }
+                FilledTonalButton({ p.done(true) }, wide) { Label(Icons.Rounded.Check, "Allow Once") }
+                OutlinedButton({ Rules.set(name, true); p.done(true) }, wide) { Label(Icons.Rounded.CheckCircle, "Always Allow") }
             }
         })
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun RulesSheet(close: () -> Unit) {
-    var input by remember { mutableStateOf("") }
-    ModalBottomSheet(close) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            Text("Popup rules", Modifier.padding(16.dp), style = MaterialTheme.typography.titleLarge)
-            OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                label = { Text("Domain") }, singleLine = true)
-            Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(8.dp)) {
-                Button({ Rules.add(input, false); input = "" }, Modifier.weight(1f)) { Text("Block") }
-                OutlinedButton({ Rules.add(input, true); input = "" }, Modifier.weight(1f)) { Text("Allow") }
-            }
-            if (Rules.map.isEmpty()) Text("No rules yet", Modifier.padding(16.dp))
-            Rules.map.entries.map { it.key to it.value }.sortedBy { it.first }.forEach { (name, allow) ->
-                ListItem(
-                    headlineContent = { Text(name) },
-                    supportingContent = { Text(if (allow) "Always allowed" else "Always blocked") },
-                    trailingContent = { Row {
-                        TextButton({ Rules.set(name, !allow) }) { Text(if (allow) "Block" else "Allow") }
-                        IconButton({ Rules.remove(name) }) { Icon(Icons.Rounded.Delete, "Delete") }
-                    } })
-            }
-        }
-    }
-}

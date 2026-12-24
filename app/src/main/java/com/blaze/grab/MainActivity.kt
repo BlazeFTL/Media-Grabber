@@ -42,9 +42,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import org.mozilla.geckoview.GeckoView
 
 private val Light = lightColorScheme(
-    primary = Color(0xFF006C5B), primaryContainer = Color(0xFF9CF2DB), onPrimaryContainer = Color(0xFF00201A),
-    secondaryContainer = Color(0xFFCDE8DF), background = Color(0xFFF7FBF8), surface = Color(0xFFF7FBF8),
-    surfaceContainer = Color(0xFFEBF1EE), surfaceContainerHighest = Color(0xFFE0E7E3))
+    primary = Color(0xFF5E35B1), primaryContainer = Color(0xFFEDE7FB), onPrimaryContainer = Color(0xFF22005D),
+    secondaryContainer = Color(0xFFEDE7FB), background = Color(0xFFF6F5FA), surface = Color(0xFFF6F5FA),
+    surfaceContainerLow = Color(0xFFF6F5FA), surfaceContainer = Color.White, surfaceContainerHigh = Color.White,
+    surfaceContainerHighest = Color(0xFFE9E7F0))
 
 class MainActivity : ComponentActivity() {
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { askFiles() }
@@ -59,6 +60,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         Engine.start(this)
+        Config.load(this)
+        Downloads.load(this)
         if (Engine.tabs.isEmpty()) { Engine.newTab(); intent?.dataString?.let { Engine.load(it) } }
         if (state == null) {
             if (Build.VERSION.SDK_INT >= 33) notifications.launch("android.permission.POST_NOTIFICATIONS") else askFiles()
@@ -132,10 +135,11 @@ fun Browser() {
                             }
                             DropdownMenuItem(text = { Text("New tab") }, leadingIcon = { Icon(Icons.Rounded.Add, null) },
                                 onClick = { menu = false; Engine.newTab() })
-                            DropdownMenuItem(text = { Text("Downloads") }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.List, null) },
+                            DropdownMenuItem(text = { Text("Downloads") }, leadingIcon = { Icon(Icons.Rounded.Download, null) },
                                 onClick = { menu = false; sheet = "downloads" })
-                            DropdownMenuItem(text = { Text("Popup rules") }, leadingIcon = { Icon(Icons.Rounded.Lock, null) },
+                            DropdownMenuItem(text = { Text("Popup rules") }, leadingIcon = { Icon(Icons.Rounded.Block, null) },
                                 onClick = { menu = false; sheet = "rules" })
+                            MenuItem(Icons.Rounded.Settings, "Settings") { menu = false; sheet = "settings" }
                         }
                     }
                 }
@@ -151,7 +155,7 @@ fun Browser() {
         }
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
-            if (tab.url.isEmpty()) Home() else AndroidView(
+            if (tab.url.isEmpty()) Home { sheet = it } else AndroidView(
                 factory = { GeckoView(it) }, modifier = Modifier.fillMaxSize(),
                 update = { if (it.session !== tab.session) { it.releaseSession(); it.setSession(tab.session) } },
                 onRelease = { it.releaseSession() })
@@ -164,6 +168,7 @@ fun Browser() {
             found.forEach { v ->
                 val label = if (v.height > 0) "${v.height}p" else "Video"
                 ListItem(
+                    leadingContent = { Tile(Icons.Rounded.Movie) },
                     headlineContent = { Text(label) },
                     supportingContent = { Text((if (v.hls) "HLS, " else "File, ") + android.net.Uri.parse(v.url).host, maxLines = 1) },
                     trailingContent = { Text(if (v.bytes > 0) "≈ " + Formatter.formatShortFileSize(context, v.bytes) else "Size unknown") },
@@ -177,41 +182,14 @@ fun Browser() {
         }
     }
 
-    if (sheet == "tabs") ModalBottomSheet({ sheet = "" }) {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            Engine.tabs.toList().forEach { t ->
-                ListItem(
-                    headlineContent = { Text(t.title, maxLines = 1) },
-                    supportingContent = { Text(t.url.ifEmpty { "Home" }, maxLines = 1) },
-                    trailingContent = { IconButton({ Engine.close(t) }) { Icon(Icons.Rounded.Close, "Close tab") } },
-                    modifier = Modifier.clickable { Engine.select(t); sheet = "" })
-            }
-            FilledTonalButton({ Engine.newTab(); sheet = "" }, Modifier.fillMaxWidth().padding(16.dp)) { Text("New tab") }
-        }
+    when (sheet) {
+        "tabs" -> TabsPage { sheet = "" }
+        "downloads" -> DownloadsPage({ sheet = "settings" }) { sheet = "" }
+        "rules" -> RulesPage { sheet = "" }
+        "settings" -> SettingsPage { sheet = "" }
     }
-
-    if (sheet == "downloads") DownloadsSheet { sheet = "" }
-    if (sheet == "rules") RulesSheet { sheet = "" }
     PagePrompt()
     PopupDialog()
     UboPanel()
 }
 
-@Composable
-fun Home() {
-    val context = LocalContext.current
-    val sites = listOf("YouTube" to "m.youtube.com", "Facebook" to "m.facebook.com", "Instagram" to "instagram.com",
-        "Vimeo" to "vimeo.com", "Dailymotion" to "dailymotion.com", "X" to "x.com")
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), Arrangement.spacedBy(12.dp)) {
-        Text("Grab", style = MaterialTheme.typography.displayMedium, color = MaterialTheme.colorScheme.primary)
-        Text("Open a video page, then tap Download.")
-        OutlinedButton({ Engine.openUbo(context) }, Modifier.fillMaxWidth()) { Text("uBlock Origin filter lists") }
-        sites.chunked(2).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                row.forEach { (name, url) ->
-                    FilledTonalButton({ Engine.load(url) }, Modifier.weight(1f).height(64.dp), shape = MaterialTheme.shapes.large) { Text(name) }
-                }
-            }
-        }
-    }
-}
