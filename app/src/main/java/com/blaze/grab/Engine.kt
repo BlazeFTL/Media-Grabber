@@ -109,6 +109,7 @@ object Engine {
     private fun panel(): GeckoResult<GeckoSession> {
         closePanel()
         val s = GeckoSession()
+        s.open(runtime)
         s.contentDelegate = object : ContentDelegate {
             override fun onCloseRequest(session: GeckoSession) { closePanel() }
         }

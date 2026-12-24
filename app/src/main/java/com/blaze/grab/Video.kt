@@ -7,12 +7,14 @@ import android.net.Uri
 import android.os.*
 import androidx.compose.runtime.*
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
 import java.util.concurrent.*
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -26,16 +28,31 @@ object Http {
         c.connectTimeout = 10000
         c.readTimeout = 20000
         c.requestMethod = method
+        c.setRequestProperty("Accept-Encoding", "identity")
         val json = JSONObject(headers)
         json.keys().forEach { c.setRequestProperty(it, json.getString(it)) }
         if (c.responseCode !in 200..299) error("HTTP ${c.responseCode}")
         return c
     }
 
-    fun bytes(url: String, headers: String): ByteArray {
+    fun bytes(url: String, headers: String, read: (Int) -> Unit = {}): ByteArray {
         var last: Exception? = null
         repeat(3) {
-            try { return open(url, headers).inputStream.use { it.readBytes() } } catch (e: Exception) { last = e }
+            var got = 0
+            try {
+                return open(url, headers).inputStream.use { input ->
+                    val out = ByteArrayOutputStream()
+                    val buffer = ByteArray(1 shl 14)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        out.write(buffer, 0, n)
+                        got += n
+                        read(n)
+                    }
+                    out.toByteArray()
+                }
+            } catch (e: Exception) { read(-got); last = e }
         }
         throw last!!
     }
@@ -139,6 +156,7 @@ object Detector {
 
 class Download(val id: Int, val name: String, val intent: Intent) {
     var percent by mutableIntStateOf(0)
+    var bytes by mutableLongStateOf(0L)
     var status by mutableStateOf("Downloading")
     var running by mutableStateOf(true)
     var file by mutableStateOf<Uri?>(null)
@@ -158,8 +176,8 @@ class DownloadService : Service() {
     private fun note(text: String, percent: Int = -1, cancel: Int = 0): Notification {
         val builder = Notification.Builder(this, "dl").setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(text).setOnlyAlertOnce(true)
-        if (percent >= 0) builder.setProgress(100, percent, false)
         if (cancel != 0) {
+            builder.setProgress(100, percent.coerceAtLeast(0), percent < 0)
             val stop = Intent(this, DownloadService::class.java).setAction("cancel").putExtra("id", cancel)
             val pending = PendingIntent.getService(this, cancel, stop, PendingIntent.FLAG_IMMUTABLE)
             builder.addAction(Notification.Action.Builder(null, "Cancel", pending).build())
@@ -193,8 +211,9 @@ class DownloadService : Service() {
         Downloads.jobs.add(job)
         active.incrementAndGet()
         thread {
-            val progress = { p: Int ->
+            val progress = { p: Int, size: Long ->
                 job.percent = p
+                job.bytes = size
                 manager.notify(job.id, note(job.name, p, job.id))
             }
             val result = runCatching {
@@ -218,13 +237,14 @@ class DownloadService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun saveFile(job: Download, url: String, headers: String, progress: (Int) -> Unit): List<File> {
+    private fun saveFile(job: Download, url: String, headers: String, progress: (Int, Long) -> Unit): List<File> {
         val out = target(job.name, if (url.substringBefore('?').endsWith(".webm")) "webm" else "mp4")
         try {
             val connection = Http.open(url, headers)
             val total = connection.contentLengthLong
             var done = 0L
-            var shown = -1
+            var shown = 0L
+            progress(if (total > 0) 0 else -1, 0L)
             connection.inputStream.use { input -> out.outputStream().use { output ->
                 val buffer = ByteArray(1 shl 16)
                 while (true) {
@@ -233,8 +253,8 @@ class DownloadService : Service() {
                     if (n < 0) break
                     output.write(buffer, 0, n)
                     done += n
-                    val percent = if (total > 0) (done * 100 / total).toInt() else 0
-                    if (percent != shown) { shown = percent; progress(percent) }
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - shown >= 500) { shown = now; progress(if (total > 0) (done * 100 / total).toInt() else -1, done) }
                 }
             } }
             if (total > 0 && done < total) error("Incomplete download")
@@ -245,19 +265,38 @@ class DownloadService : Service() {
         return listOf(out)
     }
 
-    private fun stream(job: Download, url: String, headers: String, into: File, progress: (Int) -> Unit): Boolean {
+    private fun stream(job: Download, url: String, headers: String, into: File, progress: (Int, Long) -> Unit): Boolean {
         val (head, segments) = Hls.segments(url, Http.text(url, headers))
         val keys = ConcurrentHashMap<String, ByteArray>()
         val pool = Executors.newFixedThreadPool(8)
+        val base = job.bytes
+        val received = AtomicLong()
+        val finished = AtomicInteger()
+        var shown = 0L
+        val lock = Any()
+        fun report(force: Boolean = false) { synchronized(lock) {
+            val now = SystemClock.elapsedRealtime()
+            if (force || now - shown >= 500) {
+                shown = now
+                progress(finished.get() * 100 / segments.size.coerceAtLeast(1), base + received.get())
+            }
+        } }
+        val read = { n: Int ->
+            if (job.cancelled) error("Cancelled")
+            received.addAndGet(n.toLong())
+            report()
+        }
         try {
+            report(true)
             into.outputStream().use { out ->
                 head?.let { out.write(Http.bytes(it, headers)) }
-                var done = 0
                 segments.chunked(8).forEach { chunk ->
                     if (job.cancelled) error("Cancelled")
                     val calls = chunk.map { s -> Callable {
                         if (job.cancelled) error("Cancelled")
-                        val data = Http.bytes(s.url, headers)
+                        val data = Http.bytes(s.url, headers, read)
+                        finished.incrementAndGet()
+                        report()
                         if (s.key == null) data else {
                             val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
                             val key = keys.getOrPut(s.key) { Http.bytes(s.key, headers) }
@@ -266,15 +305,14 @@ class DownloadService : Service() {
                         }
                     } }
                     pool.invokeAll(calls).forEach { out.write(it.get()) }
-                    done += chunk.size
-                    progress(done * 100 / segments.size)
                 }
+                report(true)
             }
         } finally { pool.shutdownNow() }
         return head != null
     }
 
-    private fun saveHls(job: Download, url: String, audio: String?, headers: String, progress: (Int) -> Unit): List<File> {
+    private fun saveHls(job: Download, url: String, audio: String?, headers: String, progress: (Int, Long) -> Unit): List<File> {
         val video = File(externalCacheDir, "${job.id}.video")
         val sound = audio?.let { File(externalCacheDir, "${job.id}.audio") }
         try {

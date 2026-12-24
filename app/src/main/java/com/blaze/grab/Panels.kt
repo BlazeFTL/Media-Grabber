@@ -2,6 +2,7 @@ package com.blaze.grab
 
 import android.content.Intent
 import android.graphics.BitmapFactory
+import android.text.format.Formatter
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -21,11 +22,11 @@ import org.mozilla.geckoview.GeckoView
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun UboButton(tab: Tab) {
+fun UboButton(tab: Tab, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val bundled = remember { runCatching { BitmapFactory.decodeStream(context.assets.open("ubo/img/icon_64.png")) }.getOrNull() }
     val icon = tab.icon ?: Engine.uboIcon ?: bundled
-    IconButton({ Engine.tapShield(context) }) {
+    IconButton({ Engine.tapShield(context) }, modifier) {
         BadgedBox(badge = { if (tab.badge.isNotEmpty()) Badge { Text(tab.badge) } }) {
             if (icon != null) Image(icon.asImageBitmap(), "uBlock Origin", Modifier.size(26.dp)) else Text("uBO")
         }
@@ -37,7 +38,7 @@ fun UboPanel() {
     val session = Engine.uboPopup ?: return
     Dialog({ Engine.closePanel() }) {
         Card(shape = MaterialTheme.shapes.extraLarge) {
-            AndroidView({ GeckoView(it).apply { setSession(session) } },
+            AndroidView({ GeckoView(it).apply { setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW); setSession(session) } },
                 Modifier.fillMaxWidth().height(500.dp), onRelease = { it.releaseSession() })
         }
     }
@@ -111,8 +112,13 @@ fun DownloadsSheet(close: () -> Unit) {
                     headlineContent = { Text(d.name, maxLines = 2) },
                     supportingContent = {
                         Column {
-                            Text(if (d.running) "${d.status} ${d.percent}%" else d.status)
-                            if (d.running) LinearProgressIndicator(progress = { d.percent / 100f }, modifier = Modifier.fillMaxWidth())
+                            val size = Formatter.formatShortFileSize(context, d.bytes)
+                            val unknown = d.percent < 0 || d.status == "Converting"
+                            Text(if (!d.running) d.status else if (unknown) "${d.status} $size" else "${d.status} ${d.percent}% · $size")
+                            if (d.running) {
+                                if (unknown) LinearProgressIndicator(Modifier.fillMaxWidth())
+                                else LinearProgressIndicator(progress = { d.percent / 100f }, modifier = Modifier.fillMaxWidth())
+                            }
                         }
                     },
                     trailingContent = {
