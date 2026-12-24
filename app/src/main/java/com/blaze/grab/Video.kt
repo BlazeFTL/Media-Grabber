@@ -1,10 +1,12 @@
 package com.blaze.grab
 
 import android.app.*
+import android.content.Context
 import android.content.Intent
 import android.media.*
 import android.net.Uri
 import android.os.*
+import android.text.format.Formatter
 import androidx.compose.runtime.*
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -157,10 +159,28 @@ object Detector {
 class Download(val id: Int, val name: String, val intent: Intent) {
     var percent by mutableIntStateOf(0)
     var bytes by mutableLongStateOf(0L)
+    var speed by mutableLongStateOf(0L)
+    private var mark = 0L
+    private var at = SystemClock.elapsedRealtime()
     var status by mutableStateOf("Downloading")
     var running by mutableStateOf(true)
     var file by mutableStateOf<Uri?>(null)
     @Volatile var cancelled = false
+
+    fun sample() {
+        val now = SystemClock.elapsedRealtime()
+        speed = ((bytes - mark) * 1000 / (now - at).coerceAtLeast(1)).coerceAtLeast(0)
+        mark = bytes
+        at = now
+    }
+
+    fun detail(c: Context): String {
+        var text = status
+        if (percent >= 0) text += " $percent%"
+        if (status.startsWith("Downloading"))
+            text += " · ${Formatter.formatShortFileSize(c, bytes)} · ${Formatter.formatShortFileSize(c, speed)}/s"
+        return text
+    }
 }
 
 object Downloads {
@@ -171,11 +191,18 @@ object Downloads {
 
 class DownloadService : Service() {
     private val active = AtomicInteger()
+    private val main = Handler(Looper.getMainLooper())
+    private val tick = object : Runnable {
+        override fun run() {
+            Downloads.jobs.forEach { if (it.running) it.sample() }
+            if (active.get() > 0) main.postDelayed(this, 1000)
+        }
+    }
     override fun onBind(intent: Intent?) = null
 
-    private fun note(text: String, percent: Int = -1, cancel: Int = 0): Notification {
+    private fun note(text: String, percent: Int = -1, cancel: Int = 0, detail: String? = null): Notification {
         val builder = Notification.Builder(this, "dl").setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(text).setOnlyAlertOnce(true)
+            .setContentTitle(text).setContentText(detail).setOnlyAlertOnce(true)
         if (cancel != 0) {
             builder.setProgress(100, percent.coerceAtLeast(0), percent < 0)
             val stop = Intent(this, DownloadService::class.java).setAction("cancel").putExtra("id", cancel)
@@ -210,11 +237,13 @@ class DownloadService : Service() {
         val job = Download(Downloads.next(), intent.getStringExtra("name") ?: "video", intent)
         Downloads.jobs.add(job)
         active.incrementAndGet()
+        main.removeCallbacks(tick)
+        main.postDelayed(tick, 1000)
         thread {
             val progress = { p: Int, size: Long ->
                 job.percent = p
                 job.bytes = size
-                manager.notify(job.id, note(job.name, p, job.id))
+                manager.notify(job.id, note(job.name, p, job.id, job.detail(this)))
             }
             val result = runCatching {
                 if (hls) saveHls(job, url, audio, headers, progress) else saveFile(job, url, headers, progress)
@@ -313,35 +342,62 @@ class DownloadService : Service() {
     }
 
     private fun saveHls(job: Download, url: String, audio: String?, headers: String, progress: (Int, Long) -> Unit): List<File> {
-        val video = File(externalCacheDir, "${job.id}.video")
-        val sound = audio?.let { File(externalCacheDir, "${job.id}.audio") }
+        val video = File(cacheDir, "${job.id}.video")
+        val sound = audio?.let { File(cacheDir, "${job.id}.audio") }
+        val muxed = File(cacheDir, "${job.id}.mp4")
         try {
             val fragmented = stream(job, url, headers, video, progress)
             if (audio != null && sound != null) {
                 job.status = "Downloading audio"
                 stream(job, audio, headers, sound, progress)
             }
-            job.status = "Converting"
             val inputs = listOfNotNull(video, sound)
+            job.status = "Converting"
+            progress(0, job.bytes)
+            val converted = runCatching { remux(job, inputs, muxed, progress) }
+            if (job.cancelled) error("Cancelled")
+            if (converted.isFailure) return inputs.mapIndexed { i, f ->
+                f.copyTo(target(if (i == 0) job.name else "${job.name} audio", if (fragmented) "mp4" else "ts"), true)
+            }
+            inputs.forEach { it.delete() }
+            job.status = "Saving"
             val out = target(job.name, "mp4")
-            return try {
-                remux(inputs, out)
-                listOf(out)
+            try {
+                copy(job, muxed, out, progress)
             } catch (e: Exception) {
                 out.delete()
-                inputs.mapIndexed { i, f ->
-                    f.copyTo(target(if (i == 0) job.name else "${job.name} audio", if (fragmented) "mp4" else "ts"), true)
-                }
+                throw e
             }
+            return listOf(out)
         } finally {
             video.delete()
             sound?.delete()
+            muxed.delete()
         }
     }
 
-    private fun remux(inputs: List<File>, out: File) {
+    private fun copy(job: Download, from: File, to: File, progress: (Int, Long) -> Unit) {
+        val total = from.length().coerceAtLeast(1)
+        var done = 0L
+        from.inputStream().use { input -> to.outputStream().use { output ->
+            val buffer = ByteArray(1 shl 20)
+            while (true) {
+                if (job.cancelled) error("Cancelled")
+                val n = input.read(buffer)
+                if (n < 0) break
+                output.write(buffer, 0, n)
+                done += n
+                val percent = (done * 100 / total).toInt()
+                if (percent != job.percent) progress(percent, job.bytes)
+            }
+        } }
+    }
+
+    private fun remux(job: Download, inputs: List<File>, out: File, progress: (Int, Long) -> Unit) {
         val muxer = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         val sources = mutableListOf<MediaExtractor>()
+        val total = inputs.sumOf { it.length() }.coerceAtLeast(1)
+        var written = 0L
         try {
             val tracks = inputs.map { file ->
                 val source = MediaExtractor().also { sources.add(it); it.setDataSource(file.path) }
@@ -360,6 +416,10 @@ class DownloadService : Service() {
                     val key = source.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
                     info.set(0, n, source.sampleTime, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                     muxer.writeSampleData(map.getValue(source.sampleTrackIndex), buffer, info)
+                    if (job.cancelled) error("Cancelled")
+                    written += n
+                    val percent = (written * 100 / total).toInt().coerceAtMost(99)
+                    if (percent != job.percent) progress(percent, job.bytes)
                     source.advance()
                 }
             }

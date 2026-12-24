@@ -2,12 +2,14 @@ package com.blaze.grab
 
 import android.content.Intent
 import android.graphics.BitmapFactory
-import android.text.format.Formatter
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -16,7 +18,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
 import org.mozilla.geckoview.GeckoSession.PromptDelegate.*
 import org.mozilla.geckoview.GeckoView
 
@@ -36,10 +37,20 @@ fun UboButton(tab: Tab, modifier: Modifier = Modifier) {
 @Composable
 fun UboPanel() {
     val session = Engine.uboPopup ?: return
-    Dialog({ Engine.closePanel() }) {
-        Card(shape = MaterialTheme.shapes.extraLarge) {
-            AndroidView({ GeckoView(it).apply { setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW); setSession(session) } },
-                Modifier.fillMaxWidth().height(500.dp), onRelease = { it.releaseSession() })
+    BackHandler { Engine.closePanel() }
+    Surface(Modifier.fillMaxSize()) {
+        Column(Modifier.statusBarsPadding().navigationBarsPadding()) {
+            Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton({ Engine.closePanel() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
+                Text("uBlock Origin", Modifier.padding(start = 12.dp), style = MaterialTheme.typography.titleLarge)
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                key(session) {
+                    AndroidView({ GeckoView(it).apply { setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW); setSession(session) } },
+                        Modifier.fillMaxSize(), onRelease = { it.releaseSession() })
+                }
+                if (!Engine.uboReady) CircularProgressIndicator(Modifier.align(Alignment.Center))
+            }
         }
     }
 }
@@ -112,11 +123,9 @@ fun DownloadsSheet(close: () -> Unit) {
                     headlineContent = { Text(d.name, maxLines = 2) },
                     supportingContent = {
                         Column {
-                            val size = Formatter.formatShortFileSize(context, d.bytes)
-                            val unknown = d.percent < 0 || d.status == "Converting"
-                            Text(if (!d.running) d.status else if (unknown) "${d.status} $size" else "${d.status} ${d.percent}% · $size")
+                            Text(if (d.running) d.detail(context) else d.status)
                             if (d.running) {
-                                if (unknown) LinearProgressIndicator(Modifier.fillMaxWidth())
+                                if (d.percent < 0) LinearProgressIndicator(Modifier.fillMaxWidth())
                                 else LinearProgressIndicator(progress = { d.percent / 100f }, modifier = Modifier.fillMaxWidth())
                             }
                         }

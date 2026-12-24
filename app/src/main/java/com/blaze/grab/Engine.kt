@@ -32,6 +32,7 @@ object Engine {
     var asking by mutableStateOf<Ask?>(null)
     var uboIcon by mutableStateOf<Bitmap?>(null)
     var uboPopup by mutableStateOf<GeckoSession?>(null)
+    var uboReady by mutableStateOf(false)
     private var uboAction: WebExtension.Action? = null
     private lateinit var runtime: GeckoRuntime
     val tabs = mutableStateListOf<Tab>()
@@ -40,7 +41,6 @@ object Engine {
     private var uboError = "still loading"
     var popup by mutableStateOf<Popup?>(null)
     var fullscreen by mutableStateOf(false)
-    private val muted = mutableSetOf<String>()
     private var allowed = ""
     private var scripted = ""
     private var uboExt: WebExtension? = null
@@ -48,6 +48,7 @@ object Engine {
 
     fun start(c: Context) {
         if (::runtime.isInitialized) return
+        Rules.load(c.applicationContext)
         runtime = GeckoRuntime.create(c.applicationContext)
         val ext = runtime.webExtensionController
         ext.ensureBuiltIn("resource://android/assets/ubo/", "uBlock0@raymondhill.net")
@@ -71,10 +72,13 @@ object Engine {
         }
     }
 
-    private fun host(u: String) = Uri.parse(u).host ?: ""
+    private fun host(u: String) = Uri.parse(u).host?.removePrefix("www.") ?: ""
 
     private fun show(url: String, from: String, tab: Tab? = null, done: (Boolean) -> Unit) {
-        if (popup != null || host(from) in muted) return done(false)
+        val rule = Rules.get(url)
+        if (rule == true) allowed = url
+        if (rule != null) return done(rule)
+        if (popup != null) return done(false)
         popup = Popup(url, from, tab) { ok -> if (ok) allowed = url; popup = null; done(ok) }
     }
 
@@ -110,8 +114,15 @@ object Engine {
         closePanel()
         val s = GeckoSession()
         s.open(runtime)
+        uboReady = false
         s.contentDelegate = object : ContentDelegate {
+            override fun onFirstContentfulPaint(session: GeckoSession) { uboReady = true }
             override fun onCloseRequest(session: GeckoSession) { closePanel() }
+        }
+        s.progressDelegate = object : ProgressDelegate {
+            private var page = false
+            override fun onPageStart(session: GeckoSession, url: String) { page = url.startsWith("moz-extension:") }
+            override fun onPageStop(session: GeckoSession, success: Boolean) { if (page) uboReady = true }
         }
         uboPopup = s
         return GeckoResult.fromValue(s)
@@ -136,8 +147,6 @@ object Engine {
         asking = Ask(p) { asking = null; result.complete(it) }
         return result
     }
-
-    fun mute() { popup?.let { muted += host(it.from); it.done(false) } }
 
     private fun watch(t: Tab, opener: String, allow: () -> Unit) {
         val judge = Runnable {
@@ -166,13 +175,18 @@ object Engine {
             override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) { t.forward = canGoForward }
             override fun onLoadRequest(session: GeckoSession, request: NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? {
                 if (t.url.startsWith("moz-extension:")) return null
+                if (t != current && t.judge != null && Rules.get(request.uri) == false) {
+                    main.post { close(t) }
+                    return GeckoResult.deny()
+                }
                 if (request.target == NavigationDelegate.TARGET_WINDOW_NEW) return null
                 val hijack = t == current && !request.hasUserGesture && !request.isDirectNavigation && !request.isRedirect &&
                     t.url.isNotEmpty() && host(request.uri) != host(t.url)
-                if (!hijack || request.uri == allowed) return null
+                val rule = Rules.get(request.uri)
+                if (!hijack || request.uri == allowed || rule == true) return null
                 val target = request.uri
                 val opener = t.url
-                if (host(opener) !in muted && tabs.none { it.probe == target }) main.post {
+                if (rule != false && tabs.none { it.probe == target }) main.post {
                     val test = newTab(front = false)
                     test.probe = target
                     watch(test, opener) { close(test); select(t); allowed = target; t.session.loadUri(target) }
@@ -181,8 +195,12 @@ object Engine {
                 return GeckoResult.deny()
             }
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
+                val extension = t.url.startsWith("moz-extension:")
+                val same = host(uri) == host(t.url)
+                val rule = Rules.get(uri)
+                if (rule == false && !same && !extension) return null
                 val child = newTab(open = false, front = false)
-                if (t.url.startsWith("moz-extension:") || (uri != scripted && host(uri) == host(t.url))) select(child)
+                if (extension || rule == true || (uri != scripted && same)) select(child)
                 else watch(child, t.url) { select(child) }
                 return GeckoResult.fromValue(child.session)
             }

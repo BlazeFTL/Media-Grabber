@@ -95,8 +95,8 @@ fun Browser() {
         topBar = {
             if (!Engine.fullscreen) Column(Modifier.background(MaterialTheme.colorScheme.surface).statusBarsPadding()) {
                 val running = Downloads.jobs.count { it.running }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton({ tab.session.loadUri("about:blank") }, Modifier.width(40.dp)) { Icon(Icons.Rounded.Home, "Home") }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+                    IconButton({ tab.session.loadUri("about:blank") }) { Icon(Icons.Rounded.Home, "Home") }
                     Surface(Modifier.weight(1f).height(44.dp), shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
                         BasicTextField(
                             value = text, onValueChange = { text = it }, singleLine = true,
@@ -113,15 +113,15 @@ fun Browser() {
                                 }
                             })
                     }
-                    IconButton({ sheet = "tabs" }, Modifier.width(40.dp)) {
+                    IconButton({ sheet = "tabs" }) {
                         Surface(shape = RoundedCornerShape(6.dp), color = Color.Transparent,
                             border = BorderStroke(2.dp, MaterialTheme.colorScheme.onSurfaceVariant)) {
                             Text("${Engine.tabs.size}", Modifier.padding(horizontal = 7.dp), style = MaterialTheme.typography.labelLarge)
                         }
                     }
-                    UboButton(tab, Modifier.width(40.dp))
+                    UboButton(tab)
                     Box {
-                        IconButton({ menu = true }, Modifier.width(40.dp)) {
+                        IconButton({ menu = true }) {
                             BadgedBox(badge = { if (running > 0) Badge { Text("$running") } }) { Icon(Icons.Rounded.MoreVert, "Menu") }
                         }
                         DropdownMenu(menu, { menu = false }) {
@@ -134,6 +134,8 @@ fun Browser() {
                                 onClick = { menu = false; Engine.newTab() })
                             DropdownMenuItem(text = { Text("Downloads") }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.List, null) },
                                 onClick = { menu = false; sheet = "downloads" })
+                            DropdownMenuItem(text = { Text("Popup rules") }, leadingIcon = { Icon(Icons.Rounded.Lock, null) },
+                                onClick = { menu = false; sheet = "rules" })
                         }
                     }
                 }
@@ -189,20 +191,10 @@ fun Browser() {
     }
 
     if (sheet == "downloads") DownloadsSheet { sheet = "" }
+    if (sheet == "rules") RulesSheet { sheet = "" }
     PagePrompt()
+    PopupDialog()
     UboPanel()
-
-    Engine.popup?.let { p ->
-        AlertDialog(
-            onDismissRequest = { p.done(false) },
-            title = { Text("Popup blocked") },
-            text = { Column {
-                Text(p.url, maxLines = 6)
-                TextButton({ Engine.mute() }) { Text("Block all from this site") }
-            } },
-            confirmButton = { Button({ p.done(true) }) { Text("Allow") } },
-            dismissButton = { OutlinedButton({ p.done(false) }) { Text("Block") } })
-    }
 }
 
 @Composable
