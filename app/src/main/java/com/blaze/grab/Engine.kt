@@ -16,6 +16,9 @@ class Tab(val session: GeckoSession) {
     var progress by mutableIntStateOf(100)
     var back by mutableStateOf(false)
     var forward by mutableStateOf(false)
+    var judge: Runnable? = null
+    var loaded = true
+    var probe = ""
 }
 class Popup(val url: String, val from: String, val tab: Tab?, val done: (Boolean) -> Unit)
 
@@ -64,10 +67,33 @@ object Engine {
                 main.post { close(t) }
                 return GeckoResult.allow()
             }
+            override fun onUpdateTab(extension: WebExtension, session: GeckoSession, details: WebExtension.UpdateTabDetails): GeckoResult<AllowOrDeny> {
+                if (t != current && details.url?.contains("document-blocked.html") == true) {
+                    main.post { close(t) }
+                    return GeckoResult.deny()
+                }
+                return GeckoResult.allow()
+            }
         })
     }
 
     fun mute() { popup?.let { muted += host(it.from); it.done(false) } }
+
+    private fun watch(t: Tab, opener: String, allow: () -> Unit) {
+        val judge = Runnable {
+            if (t in tabs && t != current) {
+                t.judge = null
+                if (!t.loaded || t.url.isEmpty() || t.url.startsWith("moz-extension:")) close(t)
+                else show(t.url, opener, t) { if (it) allow() else close(t) }
+            }
+        }
+        t.judge = judge
+        main.postDelayed(judge, 8000)
+    }
+
+    private fun reschedule(t: Tab, delay: Long) {
+        t.judge?.let { main.removeCallbacks(it); main.postDelayed(it, delay) }
+    }
 
     fun newTab(open: Boolean = true, front: Boolean = true): Tab {
         val s = GeckoSession()
@@ -84,18 +110,20 @@ object Engine {
                 val hijack = t == current && !request.hasUserGesture && !request.isDirectNavigation && !request.isRedirect &&
                     t.url.isNotEmpty() && host(request.uri) != host(t.url)
                 if (!hijack || request.uri == allowed) return null
-                val result = GeckoResult<AllowOrDeny>()
-                show(request.uri, t.url) { result.complete(if (it) AllowOrDeny.ALLOW else AllowOrDeny.DENY) }
-                return result
+                val target = request.uri
+                val opener = t.url
+                if (host(opener) !in muted && tabs.none { it.probe == target }) main.post {
+                    val test = newTab(front = false)
+                    test.probe = target
+                    watch(test, opener) { close(test); select(t); allowed = target; t.session.loadUri(target) }
+                    test.session.loadUri(target)
+                }
+                return GeckoResult.deny()
             }
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
                 val child = newTab(open = false, front = false)
                 if (t.url.startsWith("moz-extension:") || (uri != scripted && host(uri) == host(t.url))) select(child)
-                else main.postDelayed({
-                    if (child in tabs && child != current) show(child.url.ifEmpty { uri }, t.url, child) {
-                        if (it) select(child) else close(child)
-                    }
-                }, 1000)
+                else watch(child, t.url) { select(child) }
                 return GeckoResult.fromValue(child.session)
             }
         }
@@ -112,6 +140,11 @@ object Engine {
         }
         s.progressDelegate = object : ProgressDelegate {
             override fun onProgressChange(session: GeckoSession, progress: Int) { t.progress = progress }
+            override fun onPageStart(session: GeckoSession, url: String) { reschedule(t, 8000) }
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                t.loaded = success
+                reschedule(t, if (t.url.isEmpty()) 5000 else 1500)
+            }
         }
         if (open) s.open(runtime)
         tabs.add(t)
