@@ -3,8 +3,9 @@ package com.blaze.grab
 import android.app.*
 import android.content.Intent
 import android.media.*
+import android.net.Uri
 import android.os.*
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.*
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -136,14 +137,35 @@ object Detector {
     }
 }
 
+class Download(val id: Int, val name: String, val intent: Intent) {
+    var percent by mutableIntStateOf(0)
+    var status by mutableStateOf("Downloading")
+    var running by mutableStateOf(true)
+    var file by mutableStateOf<Uri?>(null)
+    @Volatile var cancelled = false
+}
+
+object Downloads {
+    val jobs = mutableStateListOf<Download>()
+    private val last = AtomicInteger(1)
+    fun next() = last.incrementAndGet()
+}
+
 class DownloadService : Service() {
     private val active = AtomicInteger()
     override fun onBind(intent: Intent?) = null
 
-    private fun note(text: String, percent: Int = -1): Notification =
-        Notification.Builder(this, "dl").setSmallIcon(android.R.drawable.stat_sys_download)
+    private fun note(text: String, percent: Int = -1, cancel: Int = 0): Notification {
+        val builder = Notification.Builder(this, "dl").setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(text).setOnlyAlertOnce(true)
-            .apply { if (percent >= 0) setProgress(100, percent, false) }.build()
+        if (percent >= 0) builder.setProgress(100, percent, false)
+        if (cancel != 0) {
+            val stop = Intent(this, DownloadService::class.java).setAction("cancel").putExtra("id", cancel)
+            val pending = PendingIntent.getService(this, cancel, stop, PendingIntent.FLAG_IMMUTABLE)
+            builder.addAction(Notification.Action.Builder(null, "Cancel", pending).build())
+        }
+        return builder.build()
+    }
 
     private fun target(name: String, ext: String): File {
         val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
@@ -155,50 +177,75 @@ class DownloadService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == "cancel") {
+            Downloads.jobs.firstOrNull { it.id == intent.getIntExtra("id", 0) }?.cancelled = true
+            if (active.get() == 0) stopSelf()
+            return START_NOT_STICKY
+        }
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("dl", "Downloads", NotificationManager.IMPORTANCE_LOW))
         startForeground(1, note("Downloads running"))
         val url = intent?.getStringExtra("url") ?: return START_NOT_STICKY
         val audio = intent.getStringExtra("audio")
         val headers = intent.getStringExtra("headers") ?: "{}"
-        val name = intent.getStringExtra("name") ?: "video"
         val hls = intent.getBooleanExtra("hls", false)
+        val job = Download(Downloads.next(), intent.getStringExtra("name") ?: "video", intent)
+        Downloads.jobs.add(job)
         active.incrementAndGet()
         thread {
-            val id = startId + 1
-            val progress = { p: Int -> manager.notify(id, note(name, p)) }
-            val result = runCatching {
-                val saved = if (hls) saveHls(id, url, audio, headers, name, progress) else saveFile(url, headers, name, progress)
-                MediaScannerConnection.scanFile(this, saved.map { it.path }.toTypedArray(), null, null)
+            val progress = { p: Int ->
+                job.percent = p
+                manager.notify(job.id, note(job.name, p, job.id))
             }
-            manager.notify(id, note(if (result.isSuccess) "Saved: $name" else "Failed: ${result.exceptionOrNull()?.message?.take(120)}"))
+            val result = runCatching {
+                if (hls) saveHls(job, url, audio, headers, progress) else saveFile(job, url, headers, progress)
+            }
+            job.running = false
+            job.status = when {
+                result.isSuccess -> "Saved"
+                job.cancelled -> "Cancelled"
+                else -> "Failed: ${result.exceptionOrNull()?.message?.take(120)}"
+            }
+            if (job.status == "Cancelled") manager.cancel(job.id)
+            else manager.notify(job.id, note("${job.status}: ${job.name}"))
+            result.getOrNull()?.let { saved ->
+                MediaScannerConnection.scanFile(applicationContext, saved.map { it.path }.toTypedArray(), null) { _, uri ->
+                    if (job.file == null) job.file = uri
+                }
+            }
             if (active.decrementAndGet() == 0) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
         }
         return START_NOT_STICKY
     }
 
-    private fun saveFile(url: String, headers: String, name: String, progress: (Int) -> Unit): List<File> {
-        val out = target(name, if (url.substringBefore('?').endsWith(".webm")) "webm" else "mp4")
-        val connection = Http.open(url, headers)
-        val total = connection.contentLengthLong
-        var done = 0L
-        var shown = -1
-        connection.inputStream.use { input -> out.outputStream().use { output ->
-            val buffer = ByteArray(1 shl 16)
-            while (true) {
-                val n = input.read(buffer)
-                if (n < 0) break
-                output.write(buffer, 0, n)
-                done += n
-                val percent = if (total > 0) (done * 100 / total).toInt() else 0
-                if (percent != shown) { shown = percent; progress(percent) }
-            }
-        } }
-        if (total > 0 && done < total) error("Incomplete download")
+    private fun saveFile(job: Download, url: String, headers: String, progress: (Int) -> Unit): List<File> {
+        val out = target(job.name, if (url.substringBefore('?').endsWith(".webm")) "webm" else "mp4")
+        try {
+            val connection = Http.open(url, headers)
+            val total = connection.contentLengthLong
+            var done = 0L
+            var shown = -1
+            connection.inputStream.use { input -> out.outputStream().use { output ->
+                val buffer = ByteArray(1 shl 16)
+                while (true) {
+                    if (job.cancelled) error("Cancelled")
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    output.write(buffer, 0, n)
+                    done += n
+                    val percent = if (total > 0) (done * 100 / total).toInt() else 0
+                    if (percent != shown) { shown = percent; progress(percent) }
+                }
+            } }
+            if (total > 0 && done < total) error("Incomplete download")
+        } catch (e: Exception) {
+            out.delete()
+            throw e
+        }
         return listOf(out)
     }
 
-    private fun stream(url: String, headers: String, into: File, progress: (Int) -> Unit): Boolean {
+    private fun stream(job: Download, url: String, headers: String, into: File, progress: (Int) -> Unit): Boolean {
         val (head, segments) = Hls.segments(url, Http.text(url, headers))
         val keys = ConcurrentHashMap<String, ByteArray>()
         val pool = Executors.newFixedThreadPool(8)
@@ -207,7 +254,9 @@ class DownloadService : Service() {
                 head?.let { out.write(Http.bytes(it, headers)) }
                 var done = 0
                 segments.chunked(8).forEach { chunk ->
-                    val jobs = chunk.map { s -> Callable {
+                    if (job.cancelled) error("Cancelled")
+                    val calls = chunk.map { s -> Callable {
+                        if (job.cancelled) error("Cancelled")
                         val data = Http.bytes(s.url, headers)
                         if (s.key == null) data else {
                             val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
@@ -216,30 +265,34 @@ class DownloadService : Service() {
                             cipher.doFinal(data)
                         }
                     } }
-                    pool.invokeAll(jobs).forEach { out.write(it.get()) }
+                    pool.invokeAll(calls).forEach { out.write(it.get()) }
                     done += chunk.size
                     progress(done * 100 / segments.size)
                 }
             }
-        } finally { pool.shutdown() }
+        } finally { pool.shutdownNow() }
         return head != null
     }
 
-    private fun saveHls(id: Int, url: String, audio: String?, headers: String, name: String, progress: (Int) -> Unit): List<File> {
-        val video = File(externalCacheDir, "$id.video")
-        val sound = audio?.let { File(externalCacheDir, "$id.audio") }
+    private fun saveHls(job: Download, url: String, audio: String?, headers: String, progress: (Int) -> Unit): List<File> {
+        val video = File(externalCacheDir, "${job.id}.video")
+        val sound = audio?.let { File(externalCacheDir, "${job.id}.audio") }
         try {
-            val fragmented = stream(url, headers, video, progress)
-            if (audio != null && sound != null) stream(audio, headers, sound) {}
+            val fragmented = stream(job, url, headers, video, progress)
+            if (audio != null && sound != null) {
+                job.status = "Downloading audio"
+                stream(job, audio, headers, sound, progress)
+            }
+            job.status = "Converting"
             val inputs = listOfNotNull(video, sound)
-            val out = target(name, "mp4")
+            val out = target(job.name, "mp4")
             return try {
                 remux(inputs, out)
                 listOf(out)
             } catch (e: Exception) {
                 out.delete()
                 inputs.mapIndexed { i, f ->
-                    f.copyTo(target(if (i == 0) name else "$name audio", if (fragmented) "mp4" else "ts"), true)
+                    f.copyTo(target(if (i == 0) job.name else "${job.name} audio", if (fragmented) "mp4" else "ts"), true)
                 }
             }
         } finally {

@@ -1,6 +1,7 @@
 package com.blaze.grab
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -19,10 +20,19 @@ class Tab(val session: GeckoSession) {
     var judge: Runnable? = null
     var loaded = true
     var probe = ""
+    var action: WebExtension.Action? = null
+    var icon by mutableStateOf<Bitmap?>(null)
+    var badge by mutableStateOf("")
 }
 class Popup(val url: String, val from: String, val tab: Tab?, val done: (Boolean) -> Unit)
 
+class Ask(val prompt: PromptDelegate.BasePrompt, val done: (PromptDelegate.PromptResponse) -> Unit)
+
 object Engine {
+    var asking by mutableStateOf<Ask?>(null)
+    var uboIcon by mutableStateOf<Bitmap?>(null)
+    var uboPopup by mutableStateOf<GeckoSession?>(null)
+    private var uboAction: WebExtension.Action? = null
     private lateinit var runtime: GeckoRuntime
     val tabs = mutableStateListOf<Tab>()
     var current by mutableStateOf<Tab?>(null)
@@ -41,7 +51,15 @@ object Engine {
         runtime = GeckoRuntime.create(c.applicationContext)
         val ext = runtime.webExtensionController
         ext.ensureBuiltIn("resource://android/assets/ubo/", "uBlock0@raymondhill.net")
-            .accept({ e -> uboExt = e; ubo = e?.metaData?.optionsPageUrl; tabs.forEach { attach(it) } }, { uboError = it?.message ?: "failed to load" })
+            .accept({ e -> uboExt = e; ubo = e?.metaData?.optionsPageUrl; e?.setActionDelegate(actions(null))
+                e?.setTabDelegate(object : WebExtension.TabDelegate {
+                    override fun onNewTab(source: WebExtension, createDetails: WebExtension.CreateTabDetails): GeckoResult<GeckoSession>? {
+                        closePanel()
+                        return GeckoResult.fromValue(newTab(open = false).session)
+                    }
+                    override fun onOpenOptionsPage(source: WebExtension) { closePanel(); ubo?.let { newTab(); load(it) } }
+                })
+                tabs.forEach { attach(it) } }, { uboError = it?.message ?: "failed to load" })
         ext.ensureBuiltIn("resource://android/assets/sniffer/", "sniffer@blaze.grab").accept { e ->
             e?.setMessageDelegate(object : WebExtension.MessageDelegate {
                 override fun onMessage(nativeApp: String, message: Any, sender: WebExtension.MessageSender): GeckoResult<Any>? {
@@ -62,6 +80,7 @@ object Engine {
 
     private fun attach(t: Tab) {
         val e = uboExt ?: return
+        t.session.webExtensionController.setActionDelegate(e, actions(t))
         t.session.webExtensionController.setTabDelegate(e, object : WebExtension.SessionTabDelegate {
             override fun onCloseTab(source: WebExtension?, session: GeckoSession): GeckoResult<AllowOrDeny> {
                 main.post { close(t) }
@@ -72,9 +91,49 @@ object Engine {
                     main.post { close(t) }
                     return GeckoResult.deny()
                 }
+                if (details.active == true && t.judge == null && t != current) main.post { select(t) }
                 return GeckoResult.allow()
             }
         })
+    }
+
+    private fun actions(t: Tab?) = object : WebExtension.ActionDelegate {
+        override fun onBrowserAction(extension: WebExtension, session: GeckoSession?, action: WebExtension.Action) {
+            if (t == null) uboAction = action else { t.action = action; action.badgeText?.let { t.badge = it } }
+            action.icon?.getBitmap(64)?.accept { if (t == null) uboIcon = it else t.icon = it }
+        }
+        override fun onTogglePopup(extension: WebExtension, action: WebExtension.Action): GeckoResult<GeckoSession>? = panel()
+        override fun onOpenPopup(extension: WebExtension, action: WebExtension.Action): GeckoResult<GeckoSession>? = panel()
+    }
+
+    private fun panel(): GeckoResult<GeckoSession> {
+        closePanel()
+        val s = GeckoSession()
+        s.contentDelegate = object : ContentDelegate {
+            override fun onCloseRequest(session: GeckoSession) { closePanel() }
+        }
+        uboPopup = s
+        return GeckoResult.fromValue(s)
+    }
+
+    fun closePanel() {
+        val s = uboPopup ?: return
+        uboPopup = null
+        main.post { s.close() }
+    }
+
+    fun tapShield(c: Context) {
+        val base = uboAction
+        val own = current?.action
+        val action = if (own != null && base != null) own.withDefault(base) else base
+        if (action != null) action.click() else openUbo(c)
+    }
+
+    private fun ask(t: Tab, p: PromptDelegate.BasePrompt): GeckoResult<PromptDelegate.PromptResponse> {
+        if (t != current || asking != null) return GeckoResult.fromValue(p.dismiss())
+        val result = GeckoResult<PromptDelegate.PromptResponse>()
+        asking = Ask(p) { asking = null; result.complete(it) }
+        return result
     }
 
     fun mute() { popup?.let { muted += host(it.from); it.done(false) } }
@@ -128,6 +187,10 @@ object Engine {
             }
         }
         s.promptDelegate = object : PromptDelegate {
+            override fun onAlertPrompt(session: GeckoSession, prompt: PromptDelegate.AlertPrompt) = ask(t, prompt)
+            override fun onButtonPrompt(session: GeckoSession, prompt: PromptDelegate.ButtonPrompt) = ask(t, prompt)
+            override fun onTextPrompt(session: GeckoSession, prompt: PromptDelegate.TextPrompt) = ask(t, prompt)
+            override fun onChoicePrompt(session: GeckoSession, prompt: PromptDelegate.ChoicePrompt) = ask(t, prompt)
             override fun onPopupPrompt(session: GeckoSession, prompt: PromptDelegate.PopupPrompt): GeckoResult<PromptDelegate.PromptResponse>? {
                 scripted = prompt.targetUri ?: ""
                 return GeckoResult.fromValue(prompt.confirm(AllowOrDeny.ALLOW))
@@ -140,7 +203,10 @@ object Engine {
         }
         s.progressDelegate = object : ProgressDelegate {
             override fun onProgressChange(session: GeckoSession, progress: Int) { t.progress = progress }
-            override fun onPageStart(session: GeckoSession, url: String) { reschedule(t, 8000) }
+            override fun onPageStart(session: GeckoSession, url: String) {
+                if (t == current) runtime.webExtensionController.setTabActive(session, true)
+                reschedule(t, 8000)
+            }
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 t.loaded = success
                 reschedule(t, if (t.url.isEmpty()) 5000 else 1500)

@@ -7,7 +7,10 @@ import android.text.format.Formatter
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -78,7 +81,7 @@ fun Browser() {
                     leadingIcon = { Icon(Icons.Rounded.Search, null) },
                     trailingIcon = { Row {
                         IconButton({ tab.session.reload() }) { Icon(Icons.Rounded.Refresh, "Reload") }
-                        TextButton({ Engine.openUbo(context) }) { Text("uBO") }
+                        UboButton(tab)
                     } },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
                     keyboardActions = KeyboardActions(onGo = { focus.clearFocus(); Engine.load(text) }),
@@ -92,11 +95,22 @@ fun Browser() {
                     IconButton({ tab.session.goBack() }, enabled = tab.back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
                     IconButton({ tab.session.goForward() }, enabled = tab.forward) { Icon(Icons.AutoMirrored.Rounded.ArrowForward, "Forward") }
                     IconButton({ tab.session.loadUri("about:blank") }) { Icon(Icons.Rounded.Home, "Home") }
-                    TextButton({ sheet = "tabs" }) { Text("Tabs ${Engine.tabs.size}") }
+                    IconButton({ sheet = "downloads" }) {
+                        val n = Downloads.jobs.count { it.running }
+                        BadgedBox(badge = { if (n > 0) Badge { Text("$n") } }) { Icon(Icons.AutoMirrored.Rounded.List, "Downloads") }
+                    }
+                    IconButton({ sheet = "tabs" }) {
+                        Surface(shape = RoundedCornerShape(6.dp), color = Color.Transparent,
+                            border = BorderStroke(2.dp, MaterialTheme.colorScheme.onSurfaceVariant)) {
+                            Text("${Engine.tabs.size}", Modifier.padding(horizontal = 7.dp), style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
                 },
                 floatingActionButton = {
-                    if (found.isNotEmpty()) ExtendedFloatingActionButton({ sheet = "download" }) {
-                        Text(if (found.isEmpty()) "Download" else "Download (${found.size})")
+                    if (found.isNotEmpty()) FloatingActionButton({ sheet = "download" }) {
+                        BadgedBox(badge = { Badge { Text("${found.size}") } }) {
+                            Icon(painterResource(R.drawable.ic_download), "Download video")
+                        }
                     }
                 })
         }
@@ -122,7 +136,7 @@ fun Browser() {
                         context.startForegroundService(Intent(context, DownloadService::class.java)
                             .putExtra("url", v.url).putExtra("audio", v.audio).putExtra("headers", v.headers)
                             .putExtra("hls", v.hls).putExtra("name", "${tab.title} $label"))
-                        sheet = ""
+                        sheet = "downloads"
                     })
             }
         }
@@ -140,6 +154,10 @@ fun Browser() {
             FilledTonalButton({ Engine.newTab(); sheet = "" }, Modifier.fillMaxWidth().padding(16.dp)) { Text("New tab") }
         }
     }
+
+    if (sheet == "downloads") DownloadsSheet { sheet = "" }
+    PagePrompt()
+    UboPanel()
 
     Engine.popup?.let { p ->
         AlertDialog(
