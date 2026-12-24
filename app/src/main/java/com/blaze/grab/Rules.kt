@@ -24,16 +24,16 @@ object Rules {
         stored.all.forEach { (name, allow) -> if (allow is Boolean) map[name] = allow }
     }
 
-    fun name(url: String): String {
+    fun domain(url: String): String {
         val host = Uri.parse(url).host?.lowercase()?.removePrefix("www.") ?: return ""
         val parts = host.split('.')
         if (parts.size < 2 || parts.last().all { it.isDigit() }) return host
         var i = parts.size - 2
         if (i > 0 && parts.last().length == 2 && parts[i] in setOf("co", "com", "net", "org", "gov", "edu", "ac")) i--
-        return parts[i]
+        return parts.drop(i).joinToString(".")
     }
 
-    fun get(url: String): Boolean? = map[name(url)]
+    fun get(url: String): Boolean? = map[domain(url)]
 
     fun set(name: String, allow: Boolean) {
         if (name.isEmpty()) return
@@ -43,7 +43,7 @@ object Rules {
 
     fun add(input: String, allow: Boolean) {
         val v = input.trim()
-        set(name(if ("://" in v) v else "http://$v"), allow)
+        set(domain(if ("://" in v) v else "http://$v"), allow)
     }
 
     fun remove(name: String) {
@@ -55,14 +55,14 @@ object Rules {
 @Composable
 fun PopupDialog() {
     val p = Engine.popup ?: return
-    val name = Rules.name(p.url)
+    val name = Rules.domain(p.url)
     val wide = Modifier.fillMaxWidth()
     AlertDialog(
         onDismissRequest = { p.done(false) },
         title = { Text("Popup blocked") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(p.url, maxLines = 4, overflow = TextOverflow.Ellipsis)
-            if (name.isNotEmpty()) Text("Rule name: $name", style = MaterialTheme.typography.labelLarge)
+            if (name.isNotEmpty()) Text("Rule: $name", style = MaterialTheme.typography.labelLarge)
         } },
         confirmButton = {
             Column(wide, Arrangement.spacedBy(4.dp)) {
