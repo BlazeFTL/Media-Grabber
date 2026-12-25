@@ -13,6 +13,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.util.concurrent.*
 import java.util.concurrent.atomic.*
@@ -48,7 +49,7 @@ class Download(val uid: Long, val name: String, val spec: JSONObject) {
         stop = next
         if (busy) return
         status = next
-        if (cancel) Downloads.work(c, uid).deleteRecursively()
+        if (cancel) Downloads.clear(c, uid)
         c.getSystemService(NotificationManager::class.java).cancel(id)
         Downloads.save()
     }
@@ -69,6 +70,13 @@ object Downloads {
     private var prefs: SharedPreferences? = null
 
     fun work(c: Context, uid: Long) = File(c.filesDir, "jobs/$uid")
+
+    fun part(uid: Long) = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "mg-$uid.part")
+
+    fun clear(c: Context, uid: Long) {
+        work(c, uid).deleteRecursively()
+        part(uid).delete()
+    }
 
     fun load(c: Context) {
         if (prefs != null) return
@@ -115,7 +123,7 @@ object Downloads {
     }
 }
 
-private class Piece(val url: String, val from: Long = 0, val to: Long = -1, val key: String? = null, val iv: ByteArray = ByteArray(0))
+private class Piece(val url: String, val key: String? = null, val iv: ByteArray = ByteArray(0))
 
 private fun srt(text: String): String {
     if ("-->" !in text) return text
@@ -234,7 +242,7 @@ class DownloadService : Service() {
                 job.percent = 100
                 job.bytes = result.getOrThrow().sumOf { it.length() }
             }
-            if (job.status == "Saved" || job.status == "Cancelled") Downloads.work(this, job.uid).deleteRecursively()
+            if (job.status == "Saved" || job.status == "Cancelled") Downloads.clear(this, job.uid)
             job.busy = false
             if (job.status == "Cancelled") manager.cancel(job.id) else manager.notify(job.id, note(job))
             result.getOrNull()?.let { saved ->
@@ -249,36 +257,12 @@ class DownloadService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun one(job: Download, p: Piece, out: File, headers: String, dead: AtomicReference<Throwable?>, add: (Int) -> Unit) {
-        if (out.exists()) return
-        val temp = File(out.path + ".part")
-        val ranged = p.to >= 0
+    private fun retry(job: Download, dead: AtomicReference<Throwable?>, block: () -> Unit) {
         var attempt = 0
         while (true) {
             check(job.stop == null && dead.get() == null)
             try {
-                if (!ranged) temp.delete()
-                val have = temp.length()
-                if (!ranged || have < p.to - p.from + 1) {
-                    val c = Http.open(p.url, if (!ranged) headers
-                        else JSONObject(headers).put("Range", "bytes=${p.from + have}-${p.to}").toString())
-                    if (ranged && c.responseCode != 206) error("Server refused resume")
-                    c.inputStream.use { input -> FileOutputStream(temp, ranged).use { output ->
-                        val buffer = ByteArray(1 shl 16)
-                        while (true) {
-                            check(job.stop == null && dead.get() == null)
-                            val n = input.read(buffer)
-                            if (n < 0) break
-                            output.write(buffer, 0, n)
-                            Config.throttle(n)
-                            add(n)
-                        }
-                    } }
-                    val expected = if (ranged) p.to - p.from + 1 else c.contentLengthLong
-                    if (temp.length() < expected) error("Connection dropped")
-                }
-                check(temp.renameTo(out))
-                return
+                return block()
             } catch (e: Exception) {
                 if (job.stop != null || dead.get() != null) throw e
                 if (++attempt > Config["retries"]) {
@@ -290,51 +274,27 @@ class DownloadService : Service() {
         }
     }
 
-    private fun fetch(job: Download, dir: File, pieces: List<Piece>, headers: String, length: Long, base: Long,
-                      progress: (Int, Long) -> Unit): List<File> {
-        check(pieces.isNotEmpty()) { "Empty playlist" }
-        dir.mkdirs()
-        val files = pieces.indices.map { File(dir, "$it") }
-        val got = AtomicLong(files.sumOf { it.length() + File(it.path + ".part").length() })
-        val done = AtomicInteger()
+    private fun parallel(job: Download, range: IntRange, task: (Int, AtomicReference<Throwable?>) -> Unit) {
         val dead = AtomicReference<Throwable?>()
-        var shown = 0L
-        fun report(force: Boolean) {
-            synchronized(got) {
-                val now = SystemClock.elapsedRealtime()
-                if (force || now - shown >= 500) {
-                    shown = now
-                    val percent = if (length > 0) got.get() * 100 / length
-                        else if (pieces.size == 1) -1L else done.get() * 100L / pieces.size
-                    progress(percent.toInt().coerceIn(-1, 100), base + got.get())
-                }
-            }
-        }
-        report(true)
         val pool = Executors.newFixedThreadPool(Config["connections"])
         try {
-            val results = pool.invokeAll(pieces.indices.map { i -> Callable {
-                one(job, pieces[i], files[i], headers, dead) { got.addAndGet(it.toLong()); report(false) }
-                done.incrementAndGet()
-            } })
+            val results = pool.invokeAll(range.map { i -> Callable { retry(job, dead) { task(i, dead) } } })
             dead.get()?.let { throw it }
             check(job.stop == null)
             results.forEach { it.get() }
         } finally { pool.shutdownNow() }
-        return files
     }
 
-    private fun merge(job: Download, pieces: List<Piece>, files: List<File>, out: File, headers: String) {
-        val keys = HashMap<String, ByteArray>()
-        out.outputStream().use { output ->
-            pieces.zip(files).forEach { (p, f) ->
-                check(job.stop == null)
-                val key = p.key
-                if (key == null) f.inputStream().use { it.copyTo(output) } else {
-                    val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
-                    val secret = keys.getOrPut(key) { Http.bytes(key, headers) }
-                    cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(secret, "AES"), IvParameterSpec(p.iv))
-                    output.write(cipher.doFinal(f.readBytes()))
+    private fun meter(progress: (Int, Long) -> Unit, state: () -> Pair<Long, Long>): () -> Unit {
+        val lock = Any()
+        var shown = 0L
+        return {
+            synchronized(lock) {
+                val now = SystemClock.elapsedRealtime()
+                if (now - shown >= 500) {
+                    shown = now
+                    val (percent, bytes) = state()
+                    progress(percent.toInt().coerceIn(-1, 100), bytes)
                 }
             }
         }
@@ -346,20 +306,88 @@ class DownloadService : Service() {
         val probe = Http.open(url, JSONObject(headers).put("Range", "bytes=0-0").toString())
         val length = probe.getHeaderField("Content-Range")?.substringAfter('/')?.toLongOrNull()
         probe.disconnect()
+        check(length != 0L) { "Empty file" }
         if (length != null) job.spec.put("total", length)
         val size = 4L shl 20
-        val pieces = if (length == null) listOf(Piece(url))
-            else (0L until length step size).map { Piece(url, it, minOf(it + size, length) - 1) }
-        val dir = File(Downloads.work(this, job.uid), "f")
-        val files = fetch(job, dir, pieces, headers, length ?: 0L, 0L, progress)
-        val out = target(job.name, if (url.substringBefore('?').endsWith(".webm")) "webm" else "mp4")
-        try {
-            merge(job, pieces, files, out, headers)
-        } catch (e: Exception) {
-            out.delete()
-            throw e
+        val count = if (length == null) 1 else ((length + size - 1) / size).toInt()
+        val work = Downloads.work(this, job.uid)
+        File(work, "f").deleteRecursively()
+        work.mkdirs()
+        val state = File(work, "state")
+        val part = Downloads.part(job.uid)
+        part.parentFile?.mkdirs()
+        if (length == null || part.length() != length || state.length() != count * 8L) {
+            state.delete()
+            part.delete()
         }
-        return listOf(out)
+        RandomAccessFile(part, "rw").use { file -> RandomAccessFile(state, "rw").use { marks ->
+            if (length != null) file.setLength(length)
+            marks.setLength(count * 8L)
+            val done = LongArray(count) { marks.readLong() }
+            val got = AtomicLong(done.sum())
+            val report = meter(progress) { (if (length != null) got.get() * 100 / length else -1L) to got.get() }
+            report()
+            parallel(job, 0 until count) { i, dead ->
+                val from = i * size
+                val total = if (length == null) Long.MAX_VALUE else minOf(size, length - from)
+                if (done[i] >= total) return@parallel
+                if (length == null) {
+                    got.set(0)
+                    done[i] = 0
+                    file.setLength(0)
+                }
+                val c = Http.open(url, if (length == null) headers
+                    else JSONObject(headers).put("Range", "bytes=${from + done[i]}-${from + total - 1}").toString())
+                if (length != null && c.responseCode != 206) error("Server refused resume")
+                c.inputStream.use { input ->
+                    val buffer = ByteArray(1 shl 17)
+                    val mark = ByteBuffer.allocate(8)
+                    var end = false
+                    while (!end) {
+                        val room = minOf(buffer.size.toLong(), total - done[i]).toInt()
+                        var filled = 0
+                        while (filled < room) {
+                            check(job.stop == null && dead.get() == null)
+                            val n = input.read(buffer, filled, room - filled)
+                            if (n < 0) break
+                            filled += n
+                            Config.throttle(n)
+                        }
+                        end = filled < room || room == 0
+                        val data = ByteBuffer.wrap(buffer, 0, filled)
+                        var position = from + done[i]
+                        while (data.hasRemaining()) position += file.channel.write(data, position)
+                        done[i] += filled.toLong()
+                        mark.clear()
+                        mark.putLong(0, done[i])
+                        marks.channel.write(mark, i * 8L)
+                        got.addAndGet(filled.toLong())
+                        report()
+                    }
+                }
+                val expected = if (length == null) c.contentLengthLong else total
+                if (done[i] < expected) error("Connection dropped")
+            }
+        } }
+        return listOf(publish(part, job.name, if (url.substringBefore('?').endsWith(".webm")) "webm" else "mp4"))
+    }
+
+    private fun one(job: Download, p: Piece, out: File, headers: String, dead: AtomicReference<Throwable?>, add: (Int) -> Unit) {
+        val temp = File(out.path + ".part")
+        val c = Http.open(p.url, headers)
+        c.inputStream.use { input -> FileOutputStream(temp).use { output ->
+            val buffer = ByteArray(1 shl 16)
+            while (true) {
+                check(job.stop == null && dead.get() == null)
+                val n = input.read(buffer)
+                if (n < 0) break
+                output.write(buffer, 0, n)
+                Config.throttle(n)
+                add(n)
+            }
+        } }
+        if (temp.length() < c.contentLengthLong) error("Connection dropped")
+        check(temp.renameTo(out))
     }
 
     private fun track(job: Download, url: String, tag: String, base: Long, progress: (Int, Long) -> Unit): File {
@@ -367,36 +395,82 @@ class DownloadService : Service() {
         listOf("mp4", "ts").map { File(dir, "$tag.$it") }.firstOrNull { it.exists() }?.let { return it }
         val headers = job.spec.getString("headers")
         val (head, segments) = Hls.segments(url, Http.text(url, headers))
-        val pieces = listOfNotNull(head?.let { Piece(it) }) + segments.map { Piece(it.url, key = it.key, iv = it.iv) }
-        val files = fetch(job, File(dir, tag), pieces, headers, 0L, base, progress)
+        val pieces = listOfNotNull(head?.let { Piece(it) }) + segments.map { Piece(it.url, it.key, it.iv) }
+        check(pieces.isNotEmpty()) { "Empty playlist" }
+        val parts = File(dir, tag).apply { mkdirs() }
         val temp = File(dir, "$tag.tmp")
-        merge(job, pieces, files, temp, headers)
-        val out = File(dir, "$tag.${if (head != null) "mp4" else "ts"}")
-        check(temp.renameTo(out))
-        File(dir, tag).deleteRecursively()
-        return out
+        val log = File(dir, "$tag.log")
+        val saved = runCatching { log.readText().split(' ').map { it.toLong() } }.getOrNull()
+            ?.takeIf { it.size == 2 && it[1] <= temp.length() }
+        val next = AtomicInteger(saved?.get(0)?.toInt() ?: 0)
+        var size = saved?.get(1) ?: 0L
+        val got = AtomicLong(size + (next.get() until pieces.size).sumOf { File(parts, "$it").length() })
+        val done = AtomicInteger(next.get())
+        val report = meter(progress) { done.get() * 100L / pieces.size to base + got.get() }
+        val keys = HashMap<String, ByteArray>()
+        val lock = Any()
+        RandomAccessFile(temp, "rw").use { out ->
+            fun join() = synchronized(lock) {
+                while (next.get() < pieces.size) {
+                    val file = File(parts, "${next.get()}")
+                    if (!file.exists()) break
+                    val p = pieces[next.get()]
+                    out.setLength(size)
+                    out.seek(size)
+                    val key = p.key
+                    if (key == null) file.inputStream().use { input ->
+                        val source = input.channel
+                        var at = 0L
+                        while (at < source.size()) at += source.transferTo(at, source.size() - at, out.channel)
+                    } else {
+                        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+                        val secret = keys.getOrPut(key) { Http.bytes(key, headers) }
+                        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(secret, "AES"), IvParameterSpec(p.iv))
+                        out.write(cipher.doFinal(file.readBytes()))
+                    }
+                    size = out.filePointer
+                    val fresh = File(dir, "$tag.log.new")
+                    fresh.writeText("${next.incrementAndGet()} $size")
+                    check(fresh.renameTo(log))
+                    file.delete()
+                }
+            }
+            report()
+            parallel(job, next.get() until pieces.size) { i, dead ->
+                val file = File(parts, "$i")
+                val have = synchronized(lock) { i < next.get() || file.exists() }
+                if (!have) {
+                    one(job, pieces[i], file, headers, dead) { got.addAndGet(it.toLong()); report() }
+                    done.incrementAndGet()
+                }
+                join()
+            }
+            join()
+            check(next.get() == pieces.size) { "Merge incomplete" }
+        }
+        val result = File(dir, "$tag.${if (head != null) "mp4" else "ts"}")
+        check(temp.renameTo(result))
+        log.delete()
+        parts.deleteRecursively()
+        return result
     }
 
     private fun saveHls(job: Download, progress: (Int, Long) -> Unit): List<File> {
         val video = track(job, job.spec.getString("url"), "v", 0L, progress)
         val audio = job.spec.optString("audio").takeIf { it.isNotEmpty() }?.let { track(job, it, "a", video.length(), progress) }
         val inputs = listOfNotNull(video, audio)
-        val muxed = File(Downloads.work(this, job.uid), "mux.mp4")
+        val muxed = Downloads.part(job.uid)
+        muxed.parentFile?.mkdirs()
+        muxed.delete()
         job.status = "Converting"
         progress(0, inputs.sumOf { it.length() })
         val converted = runCatching { remux(job, inputs, muxed, progress) }
         check(job.stop == null)
-        if (converted.isFailure) return inputs.mapIndexed { i, f ->
-            f.copyTo(target(if (i == 0) job.name else "${job.name} audio", f.extension), true)
+        if (converted.isSuccess) return listOf(publish(muxed, job.name, "mp4"))
+        muxed.delete()
+        return inputs.mapIndexed { i, f ->
+            f.copyTo(target(if (i == 0) job.name else "${job.name} audio", f.extension), true, 1 shl 20)
         }
-        val out = target(job.name, "mp4")
-        try {
-            copy(job, muxed, out, progress)
-        } catch (e: Exception) {
-            out.delete()
-            throw e
-        }
-        return listOf(out)
     }
 
     private fun subtitles(job: Download, video: File) {
@@ -428,21 +502,10 @@ class DownloadService : Service() {
         return file
     }
 
-    private fun copy(job: Download, from: File, to: File, progress: (Int, Long) -> Unit) {
-        val total = from.length().coerceAtLeast(1)
-        var done = 0L
-        from.inputStream().use { input -> to.outputStream().use { output ->
-            val buffer = ByteArray(1 shl 20)
-            while (true) {
-                if (job.stop != null) error("Cancelled")
-                val n = input.read(buffer)
-                if (n < 0) break
-                output.write(buffer, 0, n)
-                done += n
-                val percent = (done * 100 / total).toInt()
-                if (percent != job.percent) progress(percent, job.bytes)
-            }
-        } }
+    private fun publish(part: File, name: String, ext: String): File = synchronized(Downloads) {
+        val out = target(name, ext)
+        check(part.renameTo(out)) { "Save failed" }
+        out
     }
 
     private fun remux(job: Download, inputs: List<File>, out: File, progress: (Int, Long) -> Unit) {
@@ -459,7 +522,7 @@ class DownloadService : Service() {
                 }.associateWith { source.selectTrack(it); muxer.addTrack(source.getTrackFormat(it)) }
             }
             muxer.start()
-            val buffer = ByteBuffer.allocate(8 shl 20)
+            val buffer = ByteBuffer.allocateDirect(8 shl 20)
             val info = MediaCodec.BufferInfo()
             sources.zip(tracks).forEach { (source, map) ->
                 while (true) {
