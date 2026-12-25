@@ -1,4 +1,4 @@
-package com.blaze.grab
+package com.blazeftl.grabber
 
 import android.content.Intent
 import android.content.ClipData
@@ -264,9 +264,22 @@ fun Browser() {
     if (!Store.uboAsked && Engine.uboUrl != null) AlertDialog(
         onDismissRequest = { Store.uboAsked = true },
         icon = { Icon(Icons.Rounded.Shield, null) },
-        title = { Text("Update ad filters") },
-        text = { Text("Open uBlock Origin and tap \"Update now\" to get the latest filter lists.") },
-        confirmButton = { Button({ Store.uboAsked = true; Engine.openUbo(context, "#3p-filters.html") }) { Text("Open uBlock") } },
+        title = { Text("Configure ad filters") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp)) {
+                Text("Set up uBlock Origin once. Keep it light: extra filter lists can break sites or trigger anti-adblock warnings.")
+                listOf(
+                    "No external blocking" to "Turn off DNS-level blocking (NextDNS, Pi-hole, AdGuard DNS) and blocking apps (AdGuard app).",
+                    "Safe filters to add" to "Keep the default lists. Add only the EasyList and AdGuard lists for Cookie notices, Social widgets and Annoyances, then tap “Apply changes”."
+                ).forEach { (title, body) ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                        Text(body)
+                    }
+                }
+            }
+        },
+        confirmButton = { Button({ Store.uboAsked = true; Engine.openUbo(context, "#3p-filters.html") }) { Text("Configure filters") } },
         dismissButton = { TextButton({ Store.uboAsked = true }) { Text("Later") } })
     PagePrompt()
     PopupDialog()

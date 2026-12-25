@@ -1,6 +1,6 @@
 @file:OptIn(ExperimentalMaterial3Api::class)
 
-package com.blaze.grab
+package com.blazeftl.grabber
 
 import android.content.Context
 import android.content.Intent
@@ -190,14 +190,14 @@ fun Home() {
         "Pinterest" to "pinterest.com", "Twitch" to "twitch.tv", "SoundCloud" to "soundcloud.com", "Threads" to "threads.net")
     val mobile = setOf("youtube.com", "facebook.com")
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
             Box(Modifier.size(52.dp).clip(RoundedCornerShape(16.dp))) {
                 Image(painterResource(R.drawable.icon_bg), null, Modifier.fillMaxSize())
                 Image(painterResource(R.drawable.icon_fg), null, Modifier.fillMaxSize().scale(1.3f))
             }
             Text("Media Grabber", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth(), Arrangement.Center, Alignment.CenterVertically) {
             Icon(Icons.Rounded.Download, null, Modifier.size(18.dp), MaterialTheme.colorScheme.primary)
             Text("Open a video page, then tap the download button.", Modifier.padding(start = 6.dp))
         }

@@ -1,6 +1,6 @@
 @file:OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 
-package com.blaze.grab
+package com.blazeftl.grabber
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler

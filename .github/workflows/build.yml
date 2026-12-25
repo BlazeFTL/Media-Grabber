@@ -1,10 +1,45 @@
 name: Build APK
-on: [push, workflow_dispatch]
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Create release
+        type: boolean
+        default: false
+      bump:
+        description: Bump version
+        type: boolean
+        default: false
+      shrink:
+        description: Reduce APK size (R8, resources, images)
+        type: boolean
+        default: true
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      SHRINK: ${{ github.event_name != 'workflow_dispatch' || inputs.shrink }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Version
+        run: |
+          V=$(tr -d '[:space:]' < version.txt)
+          if [ "${{ inputs.bump }}" = "true" ]; then
+            IFS=. read -r a b c <<< "$V"
+            n=$((a * 100 + b * 10 + c + 1))
+            V="$((n / 100)).$((n / 10 % 10)).$((n % 10))"
+            echo "$V" > version.txt
+          fi
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+          if [ "${{ inputs.release }}" = "true" ] && git rev-parse -q --verify "refs/tags/v$V" > /dev/null; then
+            echo "::error::v$V is already released. Tick 'Bump version'."
+            exit 1
+          fi
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -19,8 +54,44 @@ jobs:
           gh release download -R gorhill/uBlock -p '*.firefox.signed.xpi' -O ubo.xpi
           mkdir -p app/src/main/assets/ubo
           unzip -qo ubo.xpi -d app/src/main/assets/ubo
+      - name: Optimize assets
+        if: env.SHRINK == 'true'
+        run: |
+          rm -rf app/src/main/assets/ubo/META-INF
+          find app/src/main/assets/ubo/_locales -mindepth 1 -maxdepth 1 ! -name 'en*' ! -name bn -exec rm -rf {} +
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq optipng
+          find app/src/main -name '*.png' -exec optipng -quiet -o2 {} +
       - run: gradle assembleRelease
-      - uses: actions/upload-artifact@v6
+      - run: cp app/build/outputs/apk/release/app-release.apk "MediaGrabber-v$VERSION.apk"
+      - uses: actions/upload-artifact@v7
         with:
-          name: MediaGrabber
-          path: app/build/outputs/apk/release/*.apk
+          path: MediaGrabber-v${{ env.VERSION }}.apk
+          archive: false
+      - name: Commit version
+        if: inputs.bump
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Bump version to $VERSION" version.txt
+          git pull --rebase --autostash
+          git push
+      - name: Release
+        if: inputs.release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prev=$(git tag -l 'v*' --sort=-v:refname | head -n1)
+          {
+            echo "## Changes"
+            git log ${prev:+$prev..HEAD} --no-merges -n 50 --pretty='- %s (%h)' | grep -v '^- Bump version' || true
+            if [ -n "$prev" ]; then
+              echo
+              echo "## Changed files"
+              git diff --name-only "$prev" HEAD | sed 's/^/- /'
+              echo
+              echo "**Full changelog:** $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$prev...v$VERSION"
+            fi
+          } > notes.md
+          gh release create "v$VERSION" "MediaGrabber-v$VERSION.apk" --target "$(git rev-parse HEAD)" \
+            --title "Media Grabber v$VERSION" --notes-file notes.md

@@ -1,4 +1,4 @@
-package com.blaze.grab
+package com.blazeftl.grabber
 
 import android.content.Intent
 import android.graphics.BitmapFactory

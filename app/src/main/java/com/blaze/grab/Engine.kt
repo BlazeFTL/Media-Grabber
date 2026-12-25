@@ -1,4 +1,4 @@
-package com.blaze.grab
+package com.blazeftl.grabber
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -69,7 +69,7 @@ object Engine {
                     override fun onOpenOptionsPage(source: WebExtension) { closePanel(); uboUrl?.let { newTab(); load(it) } }
                 })
                 tabs.forEach { attach(it) } }, { uboError = it?.message ?: "failed to load" })
-        ext.ensureBuiltIn("resource://android/assets/sniffer/", "sniffer@blaze.grab").accept { e ->
+        ext.ensureBuiltIn("resource://android/assets/sniffer/", "sniffer@blazeftl.grabber").accept { e ->
             e?.setMessageDelegate(object : WebExtension.MessageDelegate {
                 override fun onMessage(nativeApp: String, message: Any, sender: WebExtension.MessageSender): GeckoResult<Any>? {
                     val j = message as? JSONObject ?: return null

@@ -1,4 +1,4 @@
-package com.blaze.grab
+package com.blazeftl.grabber
 
 import android.content.Context
 import android.content.SharedPreferences

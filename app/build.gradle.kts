@@ -3,27 +3,39 @@ plugins {
     id("org.jetbrains.kotlin.android") version "2.1.21"
     id("org.jetbrains.kotlin.plugin.compose") version "2.1.21"
 }
+val appVersion = rootProject.file("version.txt").readText().trim()
+val shrink = System.getenv("SHRINK") != "false"
 android {
-    namespace = "com.blaze.grab"
+    namespace = "com.blazeftl.grabber"
     compileSdk = 36
     defaultConfig {
-        applicationId = "com.blaze.grab"
+        applicationId = "com.blazeftl.grabber"
         minSdk = 30
         targetSdk = 35
-        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toInt() ?: 1
-        versionName = "1.0"
+        versionCode = appVersion.split(".").fold(0) { code, part -> code * 10 + part.toInt() }
+        versionName = appVersion
         ndk { abiFilters += "arm64-v8a" }
+        if (shrink) resourceConfigurations += "en"
     }
     signingConfigs { create("ci") {
         storeFile = rootProject.file("ci.keystore")
         storePassword = "android"; keyAlias = "ci"; keyPassword = "android"
     } }
-    buildTypes { release { signingConfig = signingConfigs.getByName("ci") } }
+    buildTypes { release {
+        signingConfig = signingConfigs.getByName("ci")
+        isMinifyEnabled = shrink
+        isShrinkResources = shrink
+        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+    } }
+    dependenciesInfo { includeInApk = false; includeInBundle = false }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
     lint { checkReleaseBuilds = false }
-    packaging { jniLibs { useLegacyPackaging = true } }
+    packaging {
+        jniLibs { useLegacyPackaging = true }
+        resources { excludes += setOf("kotlin/**", "DebugProbesKt.bin", "META-INF/*.version") }
+    }
     androidResources { ignoreAssetsPattern = "!.svn:!.git:.*:!CVS:!thumbs.db:!picasa.ini:!*~" }
 }
 dependencies {
