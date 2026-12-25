@@ -181,6 +181,7 @@ object Engine {
             override fun onLocationChange(session: GeckoSession, url: String?, perms: MutableList<PermissionDelegate.ContentPermission>, hasUserGesture: Boolean) {
                 t.url = url?.takeIf { it != "about:blank" } ?: ""
                 YouTube.load(t.url)
+                Facebook.load(t.url)
                 if (t == current && t.url.startsWith("http")) Store.history.add(t.url, "")
             }
             override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) { t.back = canGoBack }

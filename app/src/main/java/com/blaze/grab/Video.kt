@@ -25,7 +25,7 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.concurrent.thread
 
-data class Video(val url: String, val audio: String?, val page: String, val headers: String, val height: Int, val bytes: Long, val hls: Boolean)
+data class Video(val url: String, val audio: String?, val page: String, val headers: String, val height: Int, val bytes: Long, val hls: Boolean, val thumb: String = "", val preview: String = "")
 
 object Http {
     fun open(url: String, headers: String, method: String = "GET"): HttpURLConnection {
@@ -113,7 +113,7 @@ object Detector {
     private fun path(url: String) = url.substringBefore('?')
 
     fun found(url: String, page: String, headers: String, hls: Boolean, size: Long) {
-        if (YouTube.owns(page)) return
+        if (YouTube.owns(page) || page in Facebook.done) return
         pool.execute { runCatching {
             if (hls) inspect(url, page, headers) else put(Video(url, null, page, headers, 0, size, false))
         } }

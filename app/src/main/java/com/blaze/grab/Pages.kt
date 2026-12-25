@@ -127,7 +127,7 @@ fun DownloadSheet(title: String, videos: List<Video>, subs: List<Sub>, close: ()
                 videos.forEach { v ->
                     val on = v.url == video.url
                     Item(Icons.Rounded.HighQuality, quality(v) + "  •  " + size(v),
-                        (if (v.hls) "HLS" else "File") + " · " + Uri.parse(v.url).host, on, { pick = v.url }) { RadioButton(on, null) }
+                        (if (v.hls) "HLS" else "File") + " · " + Uri.parse(v.url).host, on, { pick = v.url }, lead = { Thumb(v) }) { RadioButton(on, null) }
                 }
                 if (subs.isNotEmpty()) Text("Subtitles (${subs.size})", style = MaterialTheme.typography.titleSmall)
                 subs.forEach { s ->
@@ -154,11 +154,12 @@ fun DownloadSheet(title: String, videos: List<Video>, subs: List<Sub>, close: ()
 
 @Composable
 fun Item(icon: ImageVector, title: String, sub: String, selected: Boolean = false, onClick: () -> Unit = {},
+         lead: @Composable () -> Unit = { Tile(icon) },
          below: @Composable () -> Unit = {}, end: @Composable () -> Unit = {}) {
     Surface(onClick, Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp),
         color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.White) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Tile(icon)
+            lead()
             Column(Modifier.weight(1f).padding(horizontal = 12.dp), Arrangement.spacedBy(4.dp)) {
                 Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                 below()

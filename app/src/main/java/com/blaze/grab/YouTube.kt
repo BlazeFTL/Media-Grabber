@@ -57,12 +57,14 @@ object YouTube {
         thread {
             runCatching {
                 val info = StreamInfo.getInfo(ServiceList.YouTube, page)
+                val thumb = info.thumbnails.lastOrNull()?.url ?: ""
+                val preview = info.videoStreams.firstOrNull { usable(it) }?.content ?: ""
                 fun length(n: Long?) = (n ?: 0L).coerceAtLeast(0L)
                 fun sound(format: MediaFormat) = info.audioStreams.filter {
                     it.isUrl && it.format == format && (it.audioTrackType == null || it.audioTrackType == AudioTrackType.ORIGINAL)
                 }.maxByOrNull { it.averageBitrate }
                 fun video(v: VideoStream, audio: AudioStream?) = Video(v.content, audio?.content, page, headers, height(v),
-                    length(v.itagItem?.contentLength) + length(audio?.itagItem?.contentLength), false)
+                    length(v.itagItem?.contentLength) + length(audio?.itagItem?.contentLength), false, thumb, preview)
                 fun split(format: MediaFormat, audio: AudioStream?, codec: (String) -> Boolean) =
                     if (audio == null) emptyList() else info.videoOnlyStreams
                         .filter { usable(it) && it.format == format && codec(it.codec ?: "") }
