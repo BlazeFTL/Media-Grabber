@@ -9,6 +9,7 @@ import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
+import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
@@ -47,7 +48,7 @@ object YouTube {
 
     fun owns(page: String) = site.matches(page)
 
-    private fun usable(v: VideoStream) = v.isUrl && v.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && v.format == MediaFormat.MPEG_4
+    private fun usable(v: VideoStream) = v.isUrl && v.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP
 
     private fun height(v: VideoStream) = v.resolution.substringBefore('p').toIntOrNull() ?: 0
 
@@ -56,16 +57,20 @@ object YouTube {
         thread {
             runCatching {
                 val info = StreamInfo.getInfo(ServiceList.YouTube, page)
-                val audio = info.audioStreams.filter {
-                    it.isUrl && it.format == MediaFormat.M4A && (it.audioTrackType == null || it.audioTrackType == AudioTrackType.ORIGINAL)
+                fun length(n: Long?) = (n ?: 0L).coerceAtLeast(0L)
+                fun sound(format: MediaFormat) = info.audioStreams.filter {
+                    it.isUrl && it.format == format && (it.audioTrackType == null || it.audioTrackType == AudioTrackType.ORIGINAL)
                 }.maxByOrNull { it.averageBitrate }
-                val extra = (audio?.itagItem?.contentLength ?: 0L).coerceAtLeast(0L)
-                val split = if (audio == null) emptyList() else info.videoOnlyStreams
-                    .filter { usable(it) && it.codec?.startsWith("avc1") == true }
-                    .map { Video(it.content, audio.content, page, headers, height(it), (it.itagItem?.contentLength ?: 0L).coerceAtLeast(0L) + extra, false) }
-                val whole = info.videoStreams.filter { usable(it) }
-                    .map { Video(it.content, null, page, headers, height(it), (it.itagItem?.contentLength ?: 0L).coerceAtLeast(0L), false) }
-                val list = (split + whole).distinctBy { it.height }
+                fun video(v: VideoStream, audio: AudioStream?) = Video(v.content, audio?.content, page, headers, height(v),
+                    length(v.itagItem?.contentLength) + length(audio?.itagItem?.contentLength), false)
+                fun split(format: MediaFormat, audio: AudioStream?, codec: (String) -> Boolean) =
+                    if (audio == null) emptyList() else info.videoOnlyStreams
+                        .filter { usable(it) && it.format == format && codec(it.codec ?: "") }
+                        .map { video(it, audio) }
+                val avc = split(MediaFormat.MPEG_4, sound(MediaFormat.M4A)) { it.startsWith("avc1") }
+                val whole = info.videoStreams.filter { usable(it) && it.format == MediaFormat.MPEG_4 }.map { video(it, null) }
+                val vp9 = split(MediaFormat.WEBM, sound(MediaFormat.WEBMA_OPUS)) { it == "vp9" || it.startsWith("vp09.00") }
+                val list = (avc + whole + vp9).distinctBy { it.height }
                 main.post {
                     Detector.videos.removeAll { it.page == page }
                     Detector.videos.addAll(0, list)

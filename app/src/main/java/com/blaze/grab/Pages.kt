@@ -121,7 +121,7 @@ fun DownloadSheet(title: String, videos: List<Video>, subs: List<Sub>, close: ()
             Text("Download", style = MaterialTheme.typography.titleLarge)
             OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("File name") },
                 leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, null) },
-                suffix = { Text(if (video.url.substringBefore('?').endsWith(".webm")) ".webm" else ".mp4") },
+                suffix = { Text(if (video.url.substringBefore('?').endsWith(".webm") || video.url.contains("mime=video%2Fwebm")) ".webm" else ".mp4") },
                 singleLine = true, shape = RoundedCornerShape(16.dp))
             Column(Modifier.weight(1f, false).verticalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
                 videos.forEach { v ->

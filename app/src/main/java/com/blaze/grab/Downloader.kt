@@ -389,8 +389,10 @@ class DownloadService : Service() {
         val muxed = File(part.path + ".mux")
         muxed.delete()
         job.status = "Converting"
-        remux(job, listOf(part, sound), muxed, progress)
-        val saved = publish(muxed, job.name, "mp4")
+        val webm = url.contains("mime=video%2Fwebm")
+        remux(job, listOf(part, sound), muxed, progress,
+            if (webm) MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM else MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        val saved = publish(muxed, job.name, if (webm) "webm" else "mp4")
         part.delete()
         return listOf(saved)
     }
@@ -531,8 +533,8 @@ class DownloadService : Service() {
         out
     }
 
-    private fun remux(job: Download, inputs: List<File>, out: File, progress: (Int, Long) -> Unit) {
-        val muxer = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+    private fun remux(job: Download, inputs: List<File>, out: File, progress: (Int, Long) -> Unit, format: Int = MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4) {
+        val muxer = MediaMuxer(out.path, format)
         val sources = mutableListOf<MediaExtractor>()
         val total = inputs.sumOf { it.length() }.coerceAtLeast(1)
         var written = 0L
@@ -547,19 +549,23 @@ class DownloadService : Service() {
             muxer.start()
             val buffer = ByteBuffer.allocateDirect(8 shl 20)
             val info = MediaCodec.BufferInfo()
-            sources.zip(tracks).forEach { (source, map) ->
-                while (true) {
-                    val n = source.readSampleData(buffer, 0)
-                    if (n < 0) break
-                    val key = source.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
-                    info.set(0, n, source.sampleTime, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
-                    muxer.writeSampleData(map.getValue(source.sampleTrackIndex), buffer, info)
-                    if (job.stop != null) error("Cancelled")
-                    written += n
-                    val percent = (written * 100 / total).toInt().coerceAtMost(99)
-                    if (percent != job.percent) progress(percent, job.bytes)
-                    source.advance()
+            val active = sources.zip(tracks).toMutableList()
+            while (active.isNotEmpty()) {
+                val next = active.minBy { it.first.sampleTime }
+                val (source, map) = next
+                val n = source.readSampleData(buffer, 0)
+                if (n < 0) {
+                    active.remove(next)
+                    continue
                 }
+                val key = source.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
+                info.set(0, n, source.sampleTime, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                muxer.writeSampleData(map.getValue(source.sampleTrackIndex), buffer, info)
+                if (job.stop != null) error("Cancelled")
+                written += n
+                val percent = (written * 100 / total).toInt().coerceAtMost(99)
+                if (percent != job.percent) progress(percent, job.bytes)
+                source.advance()
             }
             muxer.stop()
         } finally {
