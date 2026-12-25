@@ -12,6 +12,11 @@ import org.mozilla.geckoview.*
 import org.mozilla.geckoview.GeckoSession.*
 
 class Tab(val session: GeckoSession) {
+    val id = ++count
+    var pinned by mutableStateOf(false)
+    var desktop by mutableStateOf(false)
+    var shot by mutableStateOf<Bitmap?>(null)
+    var hidden = false
     var url by mutableStateOf("")
     var title by mutableStateOf("New tab")
     var progress by mutableIntStateOf(100)
@@ -23,6 +28,7 @@ class Tab(val session: GeckoSession) {
     var action: WebExtension.Action? = null
     var icon by mutableStateOf<Bitmap?>(null)
     var badge by mutableStateOf("")
+    private companion object { var count = 0 }
 }
 class Popup(val url: String, val from: String, val tab: Tab?, val done: (Boolean) -> Unit)
 
@@ -37,7 +43,8 @@ object Engine {
     private lateinit var runtime: GeckoRuntime
     val tabs = mutableStateListOf<Tab>()
     var current by mutableStateOf<Tab?>(null)
-    private var ubo: String? = null
+    var uboUrl by mutableStateOf<String?>(null)
+    val closed = mutableStateListOf<Site>()
     private var uboError = "still loading"
     var popup by mutableStateOf<Popup?>(null)
     var fullscreen by mutableStateOf(false)
@@ -49,16 +56,17 @@ object Engine {
     fun start(c: Context) {
         if (::runtime.isInitialized) return
         Rules.load(c.applicationContext)
+        Store.load(c.applicationContext)
         runtime = GeckoRuntime.create(c.applicationContext)
         val ext = runtime.webExtensionController
         ext.ensureBuiltIn("resource://android/assets/ubo/", "uBlock0@raymondhill.net")
-            .accept({ e -> uboExt = e; ubo = e?.metaData?.optionsPageUrl; e?.setActionDelegate(actions(null))
+            .accept({ e -> uboExt = e; uboUrl = e?.metaData?.optionsPageUrl; e?.setActionDelegate(actions(null))
                 e?.setTabDelegate(object : WebExtension.TabDelegate {
                     override fun onNewTab(source: WebExtension, createDetails: WebExtension.CreateTabDetails): GeckoResult<GeckoSession>? {
                         closePanel()
                         return GeckoResult.fromValue(newTab(open = false).session)
                     }
-                    override fun onOpenOptionsPage(source: WebExtension) { closePanel(); ubo?.let { newTab(); load(it) } }
+                    override fun onOpenOptionsPage(source: WebExtension) { closePanel(); uboUrl?.let { newTab(); load(it) } }
                 })
                 tabs.forEach { attach(it) } }, { uboError = it?.message ?: "failed to load" })
         ext.ensureBuiltIn("resource://android/assets/sniffer/", "sniffer@blaze.grab").accept { e ->
@@ -157,6 +165,7 @@ object Engine {
                 else show(t.url, opener, t) { if (it) allow() else close(t) }
             }
         }
+        t.hidden = true
         t.judge = judge
         main.postDelayed(judge, 8000)
     }
@@ -165,12 +174,13 @@ object Engine {
         t.judge?.let { main.removeCallbacks(it); main.postDelayed(it, delay) }
     }
 
-    fun newTab(open: Boolean = true, front: Boolean = true): Tab {
+    fun newTab(open: Boolean = true, front: Boolean = true, at: Int = -1): Tab {
         val s = GeckoSession()
         val t = Tab(s)
         s.navigationDelegate = object : NavigationDelegate {
             override fun onLocationChange(session: GeckoSession, url: String?, perms: MutableList<PermissionDelegate.ContentPermission>, hasUserGesture: Boolean) {
                 t.url = url?.takeIf { it != "about:blank" } ?: ""
+                if (t == current && t.url.startsWith("http")) Store.history.add(t.url, "")
             }
             override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) { t.back = canGoBack }
             override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) { t.forward = canGoForward }
@@ -217,7 +227,10 @@ object Engine {
             }
         }
         s.contentDelegate = object : ContentDelegate {
-            override fun onTitleChange(session: GeckoSession, title: String?) { t.title = title ?: t.url }
+            override fun onTitleChange(session: GeckoSession, title: String?) {
+                t.title = title ?: t.url
+                if (t == current && t.url.startsWith("http")) Store.history.title(t.url, t.title)
+            }
             override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) { fullscreen = fullScreen }
             override fun onCloseRequest(session: GeckoSession) { close(t) }
         }
@@ -229,11 +242,12 @@ object Engine {
             }
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 t.loaded = success
+                if (t.pinned) savePins()
                 reschedule(t, if (t.url.isEmpty()) 5000 else 1500)
             }
         }
         if (open) s.open(runtime)
-        tabs.add(t)
+        if (at in 0..tabs.size) tabs.add(at, t) else tabs.add(t)
         attach(t)
         if (front) select(t)
         return t
@@ -243,20 +257,78 @@ object Engine {
         val ext = runtime.webExtensionController
         current?.session?.takeIf { it.isOpen }?.let { ext.setTabActive(it, false) }
         current = t
+        t.hidden = false
         if (t.session.isOpen) ext.setTabActive(t.session, true)
     }
 
     fun close(t: Tab) {
         if (!tabs.remove(t)) return
+        if (!t.hidden && t.url.startsWith("http")) {
+            closed.add(0, Site(t.url, t.title))
+            if (closed.size > 25) closed.removeAt(closed.lastIndex)
+        }
         if (popup?.tab == t) popup = null
         if (current == t) { current = null; if (tabs.isEmpty()) newTab() else select(tabs.last()) }
         t.session.close()
+        if (t.pinned) savePins()
     }
 
-    fun openUbo(c: Context) {
-        val url = ubo ?: return Toast.makeText(c, "uBlock: $uboError", Toast.LENGTH_LONG).show()
+    private fun savePins() = Store.pins.set(tabs.filter { it.pinned && it.url.startsWith("http") }.map { Site(it.url, it.title) })
+
+    fun restore() = Store.pins.items.toList().forEach {
+        val t = newTab(front = false)
+        t.pinned = true
+        t.url = it.url
+        t.title = it.title
+        t.session.loadUri(it.url)
+    }
+
+    fun pin(t: Tab) {
+        if (t !in tabs) return
+        t.pinned = !t.pinned
+        tabs.remove(t)
+        tabs.add(tabs.count { it.pinned }, t)
+        savePins()
+    }
+
+    fun newTabAfterCurrent() {
+        val at = maxOf(tabs.indexOf(current) + 1, tabs.count { it.pinned })
+        newTab(at = at)
+    }
+
+    fun desktop(t: Tab, on: Boolean) {
+        t.desktop = on
+        t.session.settings.userAgentMode =
+            if (on) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+        t.session.settings.viewportMode =
+            if (on) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+        if (t.url.isEmpty()) return
+        val uri = Uri.parse(t.url)
+        val host = uri.host ?: ""
+        if (on && host.startsWith("m.")) t.session.loadUri(uri.buildUpon().authority("www." + host.drop(2)).toString())
+        else t.session.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+    }
+
+    fun clearHistory() {
+        Store.history.clear()
+        closed.clear()
+        tabs.forEach { it.session.purgeHistory() }
+    }
+
+    fun clearCookies(done: () -> Unit) {
+        runtime.storageController.clearData(StorageController.ClearFlags.COOKIES or StorageController.ClearFlags.AUTH_SESSIONS)
+            .accept({ done() }, {})
+    }
+
+    fun clearCache(c: Context, done: () -> Unit) {
+        Favicons.clear(c)
+        runtime.storageController.clearData(StorageController.ClearFlags.ALL_CACHES).accept({ done() }, {})
+    }
+
+    fun openUbo(c: Context, page: String = "") {
+        val url = uboUrl ?: return Toast.makeText(c, "uBlock: $uboError", Toast.LENGTH_LONG).show()
         newTab()
-        load(url)
+        load(url + page)
     }
 
     fun load(input: String) {

@@ -8,6 +8,12 @@ import android.content.SharedPreferences
 import android.net.Uri
 import android.os.SystemClock
 import android.text.format.Formatter
+import android.widget.Toast
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.res.painterResource
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -81,15 +87,20 @@ fun Label(icon: ImageVector, text: String) {
 }
 
 @Composable
-fun MenuItem(icon: ImageVector, text: String, badge: Int = 0, click: () -> Unit) {
-    DropdownMenuItem(text = { Text(text, style = MaterialTheme.typography.titleMedium) }, onClick = click,
-        modifier = Modifier.padding(vertical = 2.dp), leadingIcon = { Tile(icon) },
-        trailingIcon = { if (badge > 0) Badge { Text("$badge") } })
+fun MenuItem(icon: ImageVector, text: String, badge: Int = 0, enabled: Boolean = true, state: String = "", click: () -> Unit) {
+    DropdownMenuItem(text = { Text(text, style = MaterialTheme.typography.bodyLarge) }, onClick = click, enabled = enabled,
+        modifier = Modifier.height(44.dp), leadingIcon = { Icon(icon, null, Modifier.size(20.dp)) },
+        trailingIcon = if (badge > 0 || state.isNotEmpty()) ({
+            if (badge > 0) Badge { Text("$badge") }
+            else Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                Text(state, Modifier.padding(horizontal = 10.dp, vertical = 2.dp), style = MaterialTheme.typography.labelMedium)
+            }
+        }) else null)
 }
 
 @Composable
 fun BadgeButton(count: String, click: () -> Unit, icon: @Composable () -> Unit) {
-    Box(Modifier.size(44.dp).clickable(remember { MutableInteractionSource() }, ripple(bounded = false, radius = 22.dp), onClick = click)) {
+    Box(Modifier.size(40.dp).clickable(remember { MutableInteractionSource() }, ripple(bounded = false, radius = 20.dp), onClick = click)) {
         Box(Modifier.align(Alignment.Center)) { icon() }
         if (count.isNotEmpty()) Badge(Modifier.align(Alignment.TopEnd)) { Text(count, maxLines = 1) }
     }
@@ -172,49 +183,73 @@ fun Page(title: String, close: () -> Unit, actions: @Composable RowScope.() -> U
 }
 
 @Composable
-fun Home(open: (String) -> Unit) {
-    val context = LocalContext.current
+fun Home() {
     val sites = listOf(
-        Triple("YouTube", "m.youtube.com", Icons.Rounded.SmartDisplay),
-        Triple("Facebook", "m.facebook.com", Icons.Rounded.Facebook),
-        Triple("Instagram", "instagram.com", Icons.Rounded.CameraAlt),
-        Triple("Vimeo", "vimeo.com", Icons.Rounded.Videocam),
-        Triple("Dailymotion", "dailymotion.com", Icons.Rounded.PlayCircle),
-        Triple("X", "x.com", Icons.Rounded.Tag))
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(8.dp)) {
-        Text("Grab", style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.primary)
-        Text("Open a video page, then tap Download.")
-        sites.chunked(3).forEach { row ->
+        "YouTube" to "youtube.com", "Facebook" to "facebook.com", "Instagram" to "instagram.com", "TikTok" to "tiktok.com",
+        "X" to "x.com", "Reddit" to "reddit.com", "Vimeo" to "vimeo.com", "Dailymotion" to "dailymotion.com",
+        "Pinterest" to "pinterest.com", "Twitch" to "twitch.tv", "SoundCloud" to "soundcloud.com", "Threads" to "threads.net")
+    val mobile = setOf("youtube.com", "facebook.com")
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.size(52.dp).clip(RoundedCornerShape(16.dp))) {
+                Image(painterResource(R.drawable.icon_bg), null, Modifier.fillMaxSize())
+                Image(painterResource(R.drawable.icon_fg), null, Modifier.fillMaxSize().scale(1.3f))
+            }
+            Text("Media Grabber", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Download, null, Modifier.size(18.dp), MaterialTheme.colorScheme.primary)
+            Text("Open a video page, then tap the download button.", Modifier.padding(start = 6.dp))
+        }
+        sites.chunked(4).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.forEach { (name, url, icon) ->
-                    Surface({ Engine.load(url) }, Modifier.weight(1f), shape = RoundedCornerShape(20.dp), color = Color.White) {
-                        Column(Modifier.padding(vertical = 14.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
-                            Tile(icon)
-                            Text(name, maxLines = 1, style = MaterialTheme.typography.labelLarge)
+                row.forEach { (name, host) ->
+                    Surface({ Engine.load(if (host in mobile) "m.$host" else host) }, Modifier.weight(1f),
+                        shape = RoundedCornerShape(18.dp), color = Color.White) {
+                        Column(Modifier.padding(vertical = 12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
+                            SiteIcon("https://$host", 44.dp, known = true)
+                            Text(name, maxLines = 1, style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
             }
         }
-        Item(Icons.Rounded.Download, "Downloads", "Manage files", onClick = { open("downloads") })
-        Item(Icons.Rounded.Shield, "uBlock Origin", "Filter lists", onClick = { Engine.openUbo(context) })
-        Item(Icons.Rounded.Settings, "Settings", "Connections and speed", onClick = { open("settings") })
     }
 }
 
 @Composable
-fun TabsPage(close: () -> Unit) {
-    Page("Tabs (${Engine.tabs.size})", close, fab = {
-        ExtendedFloatingActionButton(text = { Text("New tab") }, icon = { Icon(Icons.Rounded.Add, null) },
-            onClick = { Engine.newTab(); close() })
-    }) {
-        items(Engine.tabs.toList()) { t ->
-            Item(if (t.url.isEmpty()) Icons.Rounded.Home else Icons.Rounded.Public, t.title, t.url.ifEmpty { "Home" },
-                selected = t === Engine.current, onClick = { Engine.select(t); close() }) {
-                IconButton({ Engine.close(t) }) { Icon(Icons.Rounded.Close, "Close tab") }
+fun SiteRow(site: Site, open: () -> Unit, remove: () -> Unit) {
+    Surface(open, Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = Color.White) {
+        Row(Modifier.padding(start = 10.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            SiteIcon(site.url, 36.dp)
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Text(site.title.ifEmpty { site.url }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                Text(site.url, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
             }
+            IconButton(remove) { Icon(Icons.Rounded.Close, "Remove", Modifier.size(20.dp)) }
         }
     }
+}
+
+@Composable
+fun SitesPage(title: String, list: SiteList, clear: (() -> Unit)?, close: () -> Unit) {
+    var confirm by remember { mutableStateOf(false) }
+    Page(title, close, actions = {
+        if (clear != null && list.items.isNotEmpty()) IconButton({ confirm = true }) { Icon(Icons.Rounded.DeleteSweep, "Clear all") }
+    }) {
+        if (list.items.isEmpty()) item { Text("Nothing here yet") }
+        items(list.items.toList(), key = { it.url }) { s ->
+            SiteRow(s, { Engine.load(s.url); close() }) { list.remove(s.url) }
+        }
+    }
+    if (confirm && clear != null) Confirm("Clear history?", "All visited pages will be removed.", { confirm = false }) { clear() }
+}
+
+@Composable
+fun Confirm(title: String, message: String, close: () -> Unit, ok: () -> Unit) {
+    AlertDialog(onDismissRequest = close, title = { Text(title) }, text = { Text(message) },
+        confirmButton = { TextButton({ ok(); close() }) { Text("Clear") } },
+        dismissButton = { TextButton(close) { Text("Cancel") } })
 }
 
 @Composable
@@ -317,11 +352,26 @@ fun DownloadsPage(settings: () -> Unit, close: () -> Unit) {
 
 @Composable
 fun SettingsPage(close: () -> Unit) {
+    val context = LocalContext.current
+    var ask by remember { mutableStateOf("") }
+    fun done() { Toast.makeText(context, "Cleared", Toast.LENGTH_SHORT).show() }
     Page("Settings", close) {
         item { Setting(Icons.Rounded.Hub, "Connections per download", "connections", 1..32) { "$it" } }
         item { Setting(Icons.Rounded.DynamicFeed, "Simultaneous downloads", "parallel", 1..6) { "$it" } }
         item { Setting(Icons.Rounded.Speed, "Speed limit", "limit", 0..50) { if (it == 0) "Unlimited" else "$it MB/s" } }
         item { Setting(Icons.Rounded.Replay, "Segment retries (HLS)", "retries", 0..10) { "$it" } }
+        item { Text("Browsing data", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleSmall) }
+        item { Item(Icons.Rounded.History, "Clear history", "Visited pages and recently closed tabs", onClick = { ask = "history" }) }
+        item { Item(Icons.Rounded.Cookie, "Clear cookies", "Signs you out of websites", onClick = { ask = "cookies" }) }
+        item { Item(Icons.Rounded.Cached, "Clear cache", "Cached pages, images and site icons", onClick = { ask = "cache" }) }
+    }
+    if (ask.isNotEmpty()) Confirm("Clear $ask?", "This cannot be undone.", { ask = "" }) {
+        when (ask) {
+            "history" -> { Engine.clearHistory(); done() }
+            "cookies" -> Engine.clearCookies { done() }
+            "cache" -> Engine.clearCache(context) { done() }
+            else -> {}
+        }
     }
 }
 

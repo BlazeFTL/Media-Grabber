@@ -22,5 +22,5 @@ jobs:
       - run: gradle assembleRelease
       - uses: actions/upload-artifact@v6
         with:
-          name: Grab
+          name: MediaGrabber
           path: app/build/outputs/apk/release/*.apk

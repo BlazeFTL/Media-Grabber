@@ -1,6 +1,18 @@
 package com.blaze.grab
 
 import android.content.Intent
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.graphics.Bitmap
+import android.widget.Toast
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import kotlinx.coroutines.delay
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -62,7 +74,7 @@ class MainActivity : ComponentActivity() {
         Engine.start(this)
         Config.load(this)
         Downloads.load(this)
-        if (Engine.tabs.isEmpty()) { Engine.newTab(); intent?.dataString?.let { Engine.load(it) } }
+        if (Engine.tabs.isEmpty()) { Engine.restore(); Engine.newTab(); intent?.dataString?.let { Engine.load(it) } }
         if (state == null) {
             if (Build.VERSION.SDK_INT >= 33) notifications.launch("android.permission.POST_NOTIFICATIONS") else askFiles()
         }
@@ -74,6 +86,13 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@Composable
+private fun Mini(icon: ImageVector, label: String, click: () -> Unit) {
+    Box(Modifier.size(36.dp).clip(CircleShape).clickable(onClick = click), Alignment.Center) {
+        Icon(icon, label, Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Browser() {
@@ -82,89 +101,174 @@ fun Browser() {
     val focus = LocalFocusManager.current
     var sheet by remember { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
-    var text by remember(tab, tab.url) { mutableStateOf(tab.url) }
+    var editing by remember { mutableStateOf(false) }
+    var field by remember { mutableStateOf(TextFieldValue()) }
+    var view by remember { mutableStateOf<GeckoView?>(null) }
     val found = Detector.videos.filter { it.page == tab.url }.sortedByDescending { it.height }
+    fun all(value: String) = TextFieldValue(value, TextRange(0, value.length))
+    fun home() { tab.session.loadUri("about:blank") }
+    fun snap() {
+        val v = view ?: return
+        val t = Engine.current ?: return
+        if (t.url.isEmpty() || v.session !== t.session) return
+        runCatching {
+            v.capturePixels().accept({ b ->
+                if (b != null && b.width > 0) t.shot = Bitmap.createScaledBitmap(b, 240, (240 * b.height / b.width).coerceAtLeast(1), true)
+            }, {})
+        }
+    }
+
+    LaunchedEffect(tab, tab.progress == 100) { if (tab.progress == 100) { delay(700); snap() } }
+    LaunchedEffect(tab) { focus.clearFocus() }
+    LaunchedEffect(editing) { if (editing) { delay(80); field = all(tab.url) } }
 
     BackHandler(tab.url.isNotEmpty() || Engine.tabs.size > 1) {
         when {
             Engine.fullscreen -> tab.session.exitFullScreen()
             tab.back -> tab.session.goBack()
-            tab.url.isNotEmpty() -> tab.session.loadUri("about:blank")
+            tab.url.isNotEmpty() -> home()
             else -> Engine.close(tab)
         }
     }
+    BackHandler(editing) { focus.clearFocus() }
 
     Scaffold(
         topBar = {
             if (!Engine.fullscreen) Column(Modifier.background(MaterialTheme.colorScheme.surface).statusBarsPadding()) {
                 val running = Downloads.jobs.count { it.running }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
-                    IconButton({ tab.session.loadUri("about:blank") }) { Icon(Icons.Rounded.Home, "Home") }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
+                    if (!editing) BadgeButton("", { home() }) { Icon(Icons.Rounded.Home, "Home") }
                     Surface(Modifier.weight(1f).height(44.dp), shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
                         BasicTextField(
-                            value = text, onValueChange = { text = it }, singleLine = true,
+                            value = if (editing) field else TextFieldValue(tab.url.removePrefix("https://").removePrefix("www.")),
+                            onValueChange = { if (editing) field = it }, singleLine = true,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                            keyboardActions = KeyboardActions(onGo = { focus.clearFocus(); Engine.load(text) }),
-                            modifier = Modifier.fillMaxSize(),
-                            decorationBox = { field ->
-                                Box(Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.CenterStart) {
-                                    if (text.isEmpty()) Text("Search or enter address", maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    field()
+                            keyboardActions = KeyboardActions(onGo = { val input = field.text; focus.clearFocus(); Engine.load(input) }),
+                            modifier = Modifier.fillMaxSize().onFocusChanged {
+                                if (it.isFocused && !editing) field = all(tab.url)
+                                editing = it.isFocused
+                            },
+                            decorationBox = { input ->
+                                Row(Modifier.padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.weight(1f)) {
+                                        if (if (editing) field.text.isEmpty() else tab.url.isEmpty()) Text("Search or enter address",
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        input()
+                                    }
+                                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                    if (editing) {
+                                        Mini(Icons.Rounded.ContentCopy, "Copy") {
+                                            clipboard.setPrimaryClip(ClipData.newPlainText("URL", field.text))
+                                        }
+                                        Mini(Icons.Rounded.ContentPaste, "Paste") {
+                                            clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.let {
+                                                field = TextFieldValue(it, TextRange(it.length))
+                                            }
+                                        }
+                                        Mini(Icons.Rounded.Close, "Clear") { field = TextFieldValue() }
+                                    } else if (tab.url.isNotEmpty()) {
+                                        if (tab.progress < 100) Mini(Icons.Rounded.Close, "Stop") { tab.session.stop() }
+                                        else Mini(Icons.Rounded.Refresh, "Reload") { tab.session.reload() }
+                                    }
                                 }
                             })
                     }
-                    if (found.isNotEmpty()) BadgeButton("${found.size}", { sheet = "download" }) {
-                        Icon(Icons.Rounded.Download, "Download", tint = MaterialTheme.colorScheme.primary)
-                    }
-                    IconButton({ sheet = "tabs" }) {
-                        Surface(shape = RoundedCornerShape(6.dp), color = Color.Transparent,
-                            border = BorderStroke(2.dp, MaterialTheme.colorScheme.onSurfaceVariant)) {
-                            Text("${Engine.tabs.size}", Modifier.padding(horizontal = 7.dp), style = MaterialTheme.typography.labelLarge)
-                        }
-                    }
-                    UboButton(tab)
-                    Box {
-                        BadgeButton(if (running > 0) "$running" else "", { menu = true }) { Icon(Icons.Rounded.MoreVert, "Menu") }
-                        DropdownMenu(menu, { menu = false }, Modifier.width(264.dp), shape = RoundedCornerShape(24.dp)) {
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), Arrangement.SpaceBetween) {
-                                FilledTonalIconButton({ menu = false; tab.session.goBack() }, enabled = tab.back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
-                                FilledTonalIconButton({ menu = false; tab.session.goForward() }, enabled = tab.forward) { Icon(Icons.AutoMirrored.Rounded.ArrowForward, "Forward") }
-                                FilledTonalIconButton({ menu = false; tab.session.reload() }) { Icon(Icons.Rounded.Refresh, "Reload") }
-                                FilledTonalIconButton({ menu = false; tab.session.loadUri("about:blank") }) { Icon(Icons.Rounded.Home, "Home") }
+                    if (!editing) {
+                        BadgeButton("", { snap(); Engine.newTab() }) { Icon(Icons.Rounded.Add, "New tab") }
+                        BadgeButton("", { snap(); sheet = "tabs" }) {
+                            Surface(shape = RoundedCornerShape(6.dp), color = Color.Transparent,
+                                border = BorderStroke(2.dp, MaterialTheme.colorScheme.onSurfaceVariant)) {
+                                Text("${Engine.tabs.size}", Modifier.padding(horizontal = 6.dp), style = MaterialTheme.typography.labelLarge)
                             }
-                            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                            MenuItem(Icons.Rounded.Add, "New tab") { menu = false; Engine.newTab() }
-                            MenuItem(Icons.Rounded.Download, "Downloads", running) { menu = false; sheet = "downloads" }
-                            MenuItem(Icons.Rounded.Block, "Popup rules") { menu = false; sheet = "rules" }
-                            MenuItem(Icons.Rounded.Settings, "Settings") { menu = false; sheet = "settings" }
+                        }
+                        UboButton(tab)
+                        Box {
+                            BadgeButton(if (running > 0) "$running" else "", { menu = true }) { Icon(Icons.Rounded.MoreVert, "Menu") }
+                            DropdownMenu(menu, { menu = false }, Modifier.width(232.dp), shape = RoundedCornerShape(16.dp)) {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), Arrangement.SpaceBetween) {
+                                    IconButton({ menu = false; tab.session.goBack() }, enabled = tab.back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", Modifier.size(20.dp)) }
+                                    IconButton({ menu = false; tab.session.goForward() }, enabled = tab.forward) { Icon(Icons.AutoMirrored.Rounded.ArrowForward, "Forward", Modifier.size(20.dp)) }
+                                    IconButton({ menu = false; tab.session.reload() }) { Icon(Icons.Rounded.Refresh, "Reload", Modifier.size(20.dp)) }
+                                    IconButton({ menu = false; home() }) { Icon(Icons.Rounded.Home, "Home", Modifier.size(20.dp)) }
+                                }
+                                HorizontalDivider()
+                                MenuItem(Icons.Rounded.Add, "New tab") { menu = false; snap(); Engine.newTab() }
+                                MenuItem(Icons.Rounded.History, "History") { menu = false; sheet = "history" }
+                                MenuItem(Icons.Rounded.Bookmarks, "Bookmarks") { menu = false; sheet = "bookmarks" }
+                                MenuItem(Icons.Rounded.Download, "Downloads", running) { menu = false; sheet = "downloads" }
+                                HorizontalDivider()
+                                val marked = Store.bookmarks.has(tab.url)
+                                MenuItem(if (marked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                    if (marked) "Remove bookmark" else "Bookmark page", enabled = tab.url.startsWith("http")) {
+                                    menu = false
+                                    if (marked) Store.bookmarks.remove(tab.url) else Store.bookmarks.add(tab.url, tab.title)
+                                }
+                                MenuItem(Icons.Rounded.DesktopWindows, "Desktop site", state = if (tab.desktop) "On" else "Off") {
+                                    menu = false; Engine.desktop(tab, !tab.desktop)
+                                }
+                                HorizontalDivider()
+                                MenuItem(Icons.Rounded.Block, "Popup rules") { menu = false; sheet = "rules" }
+                                MenuItem(Icons.Rounded.Settings, "Settings") { menu = false; sheet = "settings" }
+                            }
                         }
                     }
                 }
                 if (tab.progress < 100) LinearProgressIndicator(progress = { tab.progress / 100f }, modifier = Modifier.fillMaxWidth())
             }
         },
+        floatingActionButton = {
+            if (!Engine.fullscreen && !editing && found.isNotEmpty())
+                BadgedBox(badge = { Badge { Text("${found.size}") } }) {
+                    FloatingActionButton({ sheet = "download" }, containerColor = MaterialTheme.colorScheme.primary, contentColor = Color.White) {
+                        Icon(Icons.Rounded.Download, "Download")
+                    }
+                }
+        },
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
-            if (tab.url.isEmpty()) Home { sheet = it } else AndroidView(
-                factory = { GeckoView(it) }, modifier = Modifier.fillMaxSize(),
+            if (tab.url.isEmpty()) Home() else AndroidView(
+                factory = { c -> GeckoView(c).also { view = it } }, modifier = Modifier.fillMaxSize(),
                 update = { if (it.session !== tab.session) { it.releaseSession(); it.setSession(tab.session) } },
-                onRelease = { it.releaseSession() })
+                onRelease = { it.releaseSession(); view = null })
+            if (editing) {
+                val query = field.text.trim()
+                val list = Store.history.items.filter {
+                    query.isEmpty() || query == tab.url || it.url.contains(query, true) || it.title.contains(query, true)
+                }.take(100)
+                Surface(Modifier.fillMaxSize()) {
+                    LazyColumn(Modifier.imePadding(), contentPadding = PaddingValues(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (list.isEmpty()) item { Text("No history", Modifier.padding(8.dp)) }
+                        items(list, key = { it.url }) { s ->
+                            SiteRow(s, { focus.clearFocus(); Engine.load(s.url) }) { Store.history.remove(s.url) }
+                        }
+                    }
+                }
+            }
         }
     }
 
-    if (sheet == "download") DownloadSheet(tab.title, found, Detector.subs.filter { it.page == tab.url },
-        { sheet = "" }) { sheet = "downloads" }
+    if (sheet == "download") DownloadSheet(tab.title, found, Detector.subs.filter { it.page == tab.url }, { sheet = "" }) {
+        sheet = ""
+        Toast.makeText(context, "Download added", Toast.LENGTH_SHORT).show()
+    }
     when (sheet) {
         "tabs" -> TabsPage { sheet = "" }
+        "history" -> SitesPage("History", Store.history, { Engine.clearHistory() }) { sheet = "" }
+        "bookmarks" -> SitesPage("Bookmarks", Store.bookmarks, null) { sheet = "" }
         "downloads" -> DownloadsPage({ sheet = "settings" }) { sheet = "" }
         "rules" -> RulesPage { sheet = "" }
         "settings" -> SettingsPage { sheet = "" }
     }
+    if (!Store.uboAsked && Engine.uboUrl != null) AlertDialog(
+        onDismissRequest = { Store.uboAsked = true },
+        icon = { Icon(Icons.Rounded.Shield, null) },
+        title = { Text("Update ad filters") },
+        text = { Text("Open uBlock Origin and tap \"Update now\" to get the latest filter lists.") },
+        confirmButton = { Button({ Store.uboAsked = true; Engine.openUbo(context, "#3p-filters.html") }) { Text("Open uBlock") } },
+        dismissButton = { TextButton({ Store.uboAsked = true }) { Text("Later") } })
     PagePrompt()
     PopupDialog()
     UboPanel()
 }
-
