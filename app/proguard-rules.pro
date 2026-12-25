@@ -5,3 +5,8 @@
 -dontwarn org.yaml.snakeyaml.**
 -dontwarn java.beans.**
 -dontwarn javax.annotation.**
+
+-keep class org.schabi.newpipe.extractor.** { *; }
+-keep class * extends com.google.protobuf.GeneratedMessageLite { *; }
+-dontwarn com.google.re2j.**
+-dontwarn javax.script.**

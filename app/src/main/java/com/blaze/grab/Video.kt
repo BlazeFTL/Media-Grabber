@@ -113,6 +113,7 @@ object Detector {
     private fun path(url: String) = url.substringBefore('?')
 
     fun found(url: String, page: String, headers: String, hls: Boolean, size: Long) {
+        if (YouTube.owns(page)) return
         pool.execute { runCatching {
             if (hls) inspect(url, page, headers) else put(Video(url, null, page, headers, 0, size, false))
         } }

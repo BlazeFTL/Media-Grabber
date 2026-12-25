@@ -369,7 +369,30 @@ class DownloadService : Service() {
                 if (done[i] < expected) error("Connection dropped")
             }
         } }
-        return listOf(publish(part, job.name, if (url.substringBefore('?').endsWith(".webm")) "webm" else "mp4"))
+        val audio = job.spec.optString("audio")
+        if (audio.isEmpty()) return listOf(publish(part, job.name, if (url.substringBefore('?').endsWith(".webm")) "webm" else "mp4"))
+        fun range(from: Long, to: Long) = JSONObject(headers).put("Range", "bytes=$from-$to").toString()
+        val info = Http.open(audio, range(0, 0))
+        val total = info.getHeaderField("Content-Range")?.substringAfter('/')?.toLongOrNull() ?: error("Audio size unknown")
+        info.disconnect()
+        val sound = File(work, "a.m4a")
+        sound.outputStream().use { out ->
+            var from = 0L
+            while (from < total) {
+                check(job.stop == null)
+                val chunk = Http.bytes(audio, range(from, minOf(from + size, total) - 1)) { if (it > 0) Config.throttle(it) }
+                if (chunk.isEmpty()) error("Connection dropped")
+                out.write(chunk)
+                from += chunk.size
+            }
+        }
+        val muxed = File(part.path + ".mux")
+        muxed.delete()
+        job.status = "Converting"
+        remux(job, listOf(part, sound), muxed, progress)
+        val saved = publish(muxed, job.name, "mp4")
+        part.delete()
+        return listOf(saved)
     }
 
     private fun one(job: Download, p: Piece, out: File, headers: String, dead: AtomicReference<Throwable?>, add: (Int) -> Unit) {
