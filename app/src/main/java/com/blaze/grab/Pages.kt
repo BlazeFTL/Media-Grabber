@@ -9,7 +9,9 @@ import android.net.Uri
 import android.os.SystemClock
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -29,6 +31,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.roundToInt
 
 object Config {
@@ -77,8 +81,63 @@ fun Label(icon: ImageVector, text: String) {
 }
 
 @Composable
-fun MenuItem(icon: ImageVector, text: String, click: () -> Unit) {
-    DropdownMenuItem(text = { Text(text) }, onClick = click, leadingIcon = { Icon(icon, null) })
+fun MenuItem(icon: ImageVector, text: String, badge: Int = 0, click: () -> Unit) {
+    DropdownMenuItem(text = { Text(text, style = MaterialTheme.typography.titleMedium) }, onClick = click,
+        modifier = Modifier.padding(vertical = 2.dp), leadingIcon = { Tile(icon) },
+        trailingIcon = { if (badge > 0) Badge { Text("$badge") } })
+}
+
+@Composable
+fun BadgeButton(count: String, click: () -> Unit, icon: @Composable () -> Unit) {
+    Box(Modifier.size(44.dp).clickable(remember { MutableInteractionSource() }, ripple(bounded = false, radius = 22.dp), onClick = click)) {
+        Box(Modifier.align(Alignment.Center)) { icon() }
+        if (count.isNotEmpty()) Badge(Modifier.align(Alignment.TopEnd)) { Text(count, maxLines = 1) }
+    }
+}
+
+@Composable
+fun DownloadSheet(title: String, videos: List<Video>, subs: List<Sub>, close: () -> Unit, started: () -> Unit) {
+    val context = LocalContext.current
+    var name by remember { mutableStateOf(title) }
+    var pick by remember { mutableStateOf("") }
+    val chosen = remember { mutableStateListOf<String>() }
+    val video = videos.firstOrNull { it.url == pick } ?: videos.firstOrNull() ?: return
+    fun size(v: Video) = if (v.bytes > 0) "≈ " + Formatter.formatShortFileSize(context, v.bytes) else "Size unknown"
+    fun quality(v: Video) = if (v.height > 0) "${v.height}p" else "Original"
+    ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.padding(16.dp, 0.dp, 16.dp, 16.dp), Arrangement.spacedBy(10.dp)) {
+            Text("Download", style = MaterialTheme.typography.titleLarge)
+            OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("File name") },
+                leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, null) },
+                suffix = { Text(if (video.url.substringBefore('?').endsWith(".webm")) ".webm" else ".mp4") },
+                singleLine = true, shape = RoundedCornerShape(16.dp))
+            Column(Modifier.weight(1f, false).verticalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
+                videos.forEach { v ->
+                    val on = v.url == video.url
+                    Item(Icons.Rounded.HighQuality, quality(v) + "  •  " + size(v),
+                        (if (v.hls) "HLS" else "File") + " · " + Uri.parse(v.url).host, on, { pick = v.url }) { RadioButton(on, null) }
+                }
+                if (subs.isNotEmpty()) Text("Subtitles (${subs.size})", style = MaterialTheme.typography.titleSmall)
+                subs.forEach { s ->
+                    val on = s.url in chosen
+                    val file = s.url.substringBefore('?').substringAfterLast('/')
+                    Item(Icons.Rounded.Subtitles, s.lang.ifEmpty { file }, file, on,
+                        { if (!chosen.remove(s.url)) chosen.add(s.url) }) { Checkbox(on, null) }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FilledTonalButton(close, Modifier.weight(1f).height(52.dp)) { Label(Icons.Rounded.Close, "Cancel") }
+                Button({
+                    val extra = subs.filter { it.url in chosen }
+                        .map { JSONObject().put("url", it.url).put("lang", it.lang).put("headers", it.headers) }
+                    Downloads.add(context, name.ifBlank { title }, JSONObject().put("url", video.url)
+                        .put("audio", video.audio ?: "").put("headers", video.headers).put("hls", video.hls)
+                        .put("total", video.bytes).put("res", quality(video)).put("subs", JSONArray(extra)))
+                    started()
+                }, Modifier.weight(1f).height(52.dp)) { Label(Icons.Rounded.Download, "Download") }
+            }
+        }
+    }
 }
 
 @Composable
@@ -196,15 +255,20 @@ fun DownloadsPage(settings: () -> Unit, close: () -> Unit) {
     val context = LocalContext.current
     var filter by remember { mutableIntStateOf(0) }
     val all = Downloads.jobs.asReversed().toList()
-    val groups = listOf(all, all.filter { it.running }, all.filter { it.status == "Saved" },
-        all.filter { !it.running && it.status != "Saved" })
+    val groups = listOf(all, all.filter { it.running || it.status == "Paused" }, all.filter { it.status == "Saved" },
+        all.filter { it.status == "Cancelled" || it.status.startsWith("Failed") })
+    val running = all.filter { it.running }
     Page("Downloads", close, actions = {
-        IconButton({ Downloads.jobs.removeAll { !it.running }; Downloads.save() }) { Icon(Icons.Rounded.ClearAll, "Clear finished") }
+        IconButton({ running.forEach { it.halt(context, false) } }) { Icon(Icons.Rounded.Pause, "Pause all") }
+        IconButton({ all.filter { it.status == "Paused" }.forEach { Downloads.start(context, it) } }) { Icon(Icons.Rounded.PlayArrow, "Resume all") }
+        IconButton({ all.filter { it.status == "Saved" || it.status == "Cancelled" }.forEach { Downloads.remove(context, it) } }) {
+            Icon(Icons.Rounded.ClearAll, "Clear finished")
+        }
         IconButton(settings) { Icon(Icons.Rounded.Settings, "Settings") }
     }) {
         item {
-            Item(Icons.Rounded.Speed, Formatter.formatShortFileSize(context, groups[1].sumOf { it.speed }) + "/s",
-                "${groups[1].size} active", selected = true)
+            Item(Icons.Rounded.Speed, Formatter.formatShortFileSize(context, running.sumOf { it.speed }) + "/s",
+                "${running.size} active", selected = true)
         }
         item {
             Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
@@ -214,39 +278,36 @@ fun DownloadsPage(settings: () -> Unit, close: () -> Unit) {
             }
         }
         if (groups[filter].isEmpty()) item { Text("No downloads") }
-        items(groups[filter], key = { it.id }) { d ->
+        items(groups[filter], key = { it.uid }) { d ->
             var menu by remember { mutableStateOf(false) }
             val uri = d.file
             val saved = d.status == "Saved"
-            Item(if (d.running) Icons.Rounded.Downloading else if (saved) Icons.Rounded.Movie else Icons.Rounded.ErrorOutline,
-                d.name,
-                if (d.running) d.detail(context) else if (saved) "Saved · " + Formatter.formatShortFileSize(context, d.bytes) else d.status,
-                onClick = { if (uri != null) send(context, uri, false) },
+            val paused = d.status == "Paused"
+            Item(if (d.running) Icons.Rounded.Downloading else if (saved) Icons.Rounded.Movie
+                    else if (paused) Icons.Rounded.Pause else Icons.Rounded.ErrorOutline,
+                d.name, d.detail(context), onClick = { if (uri != null) send(context, uri, false) },
                 below = {
-                    if (d.running) {
-                        if (d.percent < 0) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        else LinearProgressIndicator(progress = { d.percent / 100f }, modifier = Modifier.fillMaxWidth())
-                    }
+                    if (d.running && d.percent < 0) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    else if (d.running || paused) LinearProgressIndicator(progress = { d.percent / 100f }, modifier = Modifier.fillMaxWidth())
                 }) {
-                if (d.running) IconButton({ d.cancelled = true }) { Icon(Icons.Rounded.Close, "Cancel") }
-                else Box {
+                if (d.running) IconButton({ d.halt(context, false) }) { Icon(Icons.Rounded.Pause, "Pause") }
+                else if (!saved) IconButton({ Downloads.start(context, d) }) {
+                    Icon(if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Refresh, "Resume")
+                }
+                Box {
                     IconButton({ menu = true }) { Icon(Icons.Rounded.MoreVert, "Options") }
-                    DropdownMenu(menu, { menu = false }) {
+                    DropdownMenu(menu, { menu = false }, shape = RoundedCornerShape(20.dp)) {
                         if (uri != null) {
                             MenuItem(Icons.Rounded.PlayArrow, "Open") { menu = false; send(context, uri, false) }
                             MenuItem(Icons.Rounded.Share, "Share") { menu = false; send(context, uri, true) }
                             MenuItem(Icons.Rounded.Delete, "Delete file") {
                                 menu = false
                                 runCatching { context.contentResolver.delete(uri, null, null) }
-                                    .onSuccess { Downloads.jobs.remove(d); Downloads.save() }
+                                    .onSuccess { Downloads.remove(context, d) }
                             }
                         }
-                        if (!saved) MenuItem(Icons.Rounded.Refresh, "Retry") {
-                            menu = false
-                            Downloads.jobs.remove(d)
-                            context.startForegroundService(d.intent)
-                        }
-                        MenuItem(Icons.Rounded.Clear, "Remove from list") { menu = false; Downloads.jobs.remove(d); Downloads.save() }
+                        if (d.running || paused) MenuItem(Icons.Rounded.Close, "Cancel") { menu = false; d.halt(context, true) }
+                        if (!d.running) MenuItem(Icons.Rounded.Clear, "Remove from list") { menu = false; Downloads.remove(context, d) }
                     }
                 }
             }

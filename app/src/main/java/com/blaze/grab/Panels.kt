@@ -23,14 +23,12 @@ import org.mozilla.geckoview.GeckoView
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun UboButton(tab: Tab, modifier: Modifier = Modifier) {
+fun UboButton(tab: Tab) {
     val context = LocalContext.current
     val bundled = remember { runCatching { BitmapFactory.decodeStream(context.assets.open("ubo/img/icon_64.png")) }.getOrNull() }
     val icon = tab.icon ?: Engine.uboIcon ?: bundled
-    IconButton({ Engine.tapShield(context) }, modifier) {
-        BadgedBox(badge = { if (tab.badge.isNotEmpty()) Badge { Text(tab.badge) } }) {
-            if (icon != null) Image(icon.asImageBitmap(), "uBlock Origin", Modifier.size(26.dp)) else Text("uBO")
-        }
+    BadgeButton(tab.badge, { Engine.tapShield(context) }) {
+        if (icon != null) Image(icon.asImageBitmap(), "uBlock Origin", Modifier.size(26.dp)) else Text("uBO")
     }
 }
 

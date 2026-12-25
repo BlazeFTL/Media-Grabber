@@ -65,7 +65,8 @@ object Engine {
             e?.setMessageDelegate(object : WebExtension.MessageDelegate {
                 override fun onMessage(nativeApp: String, message: Any, sender: WebExtension.MessageSender): GeckoResult<Any>? {
                     val j = message as? JSONObject ?: return null
-                    Detector.found(j.getString("url"), j.optString("page"), j.optString("headers", "{}"), j.optBoolean("hls"), j.optLong("size"))
+                    if (j.optBoolean("sub")) Detector.subtitle(Sub(j.getString("url"), j.optString("page"), j.optString("headers", "{}"), j.optString("lang")))
+                    else Detector.found(j.getString("url"), j.optString("page"), j.optString("headers", "{}"), j.optBoolean("hls"), j.optLong("size"))
                     return null
                 }
             }, "browser")

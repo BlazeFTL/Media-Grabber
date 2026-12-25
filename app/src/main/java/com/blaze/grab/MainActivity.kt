@@ -116,6 +116,9 @@ fun Browser() {
                                 }
                             })
                     }
+                    if (found.isNotEmpty()) BadgeButton("${found.size}", { sheet = "download" }) {
+                        Icon(Icons.Rounded.Download, "Download", tint = MaterialTheme.colorScheme.primary)
+                    }
                     IconButton({ sheet = "tabs" }) {
                         Surface(shape = RoundedCornerShape(6.dp), color = Color.Transparent,
                             border = BorderStroke(2.dp, MaterialTheme.colorScheme.onSurfaceVariant)) {
@@ -124,21 +127,18 @@ fun Browser() {
                     }
                     UboButton(tab)
                     Box {
-                        IconButton({ menu = true }) {
-                            BadgedBox(badge = { if (running > 0) Badge { Text("$running") } }) { Icon(Icons.Rounded.MoreVert, "Menu") }
-                        }
-                        DropdownMenu(menu, { menu = false }) {
-                            Row(Modifier.padding(horizontal = 8.dp)) {
-                                IconButton({ menu = false; tab.session.goBack() }, enabled = tab.back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
-                                IconButton({ menu = false; tab.session.goForward() }, enabled = tab.forward) { Icon(Icons.AutoMirrored.Rounded.ArrowForward, "Forward") }
-                                IconButton({ menu = false; tab.session.reload() }) { Icon(Icons.Rounded.Refresh, "Reload") }
+                        BadgeButton(if (running > 0) "$running" else "", { menu = true }) { Icon(Icons.Rounded.MoreVert, "Menu") }
+                        DropdownMenu(menu, { menu = false }, Modifier.width(264.dp), shape = RoundedCornerShape(24.dp)) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), Arrangement.SpaceBetween) {
+                                FilledTonalIconButton({ menu = false; tab.session.goBack() }, enabled = tab.back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
+                                FilledTonalIconButton({ menu = false; tab.session.goForward() }, enabled = tab.forward) { Icon(Icons.AutoMirrored.Rounded.ArrowForward, "Forward") }
+                                FilledTonalIconButton({ menu = false; tab.session.reload() }) { Icon(Icons.Rounded.Refresh, "Reload") }
+                                FilledTonalIconButton({ menu = false; tab.session.loadUri("about:blank") }) { Icon(Icons.Rounded.Home, "Home") }
                             }
-                            DropdownMenuItem(text = { Text("New tab") }, leadingIcon = { Icon(Icons.Rounded.Add, null) },
-                                onClick = { menu = false; Engine.newTab() })
-                            DropdownMenuItem(text = { Text("Downloads") }, leadingIcon = { Icon(Icons.Rounded.Download, null) },
-                                onClick = { menu = false; sheet = "downloads" })
-                            DropdownMenuItem(text = { Text("Popup rules") }, leadingIcon = { Icon(Icons.Rounded.Block, null) },
-                                onClick = { menu = false; sheet = "rules" })
+                            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                            MenuItem(Icons.Rounded.Add, "New tab") { menu = false; Engine.newTab() }
+                            MenuItem(Icons.Rounded.Download, "Downloads", running) { menu = false; sheet = "downloads" }
+                            MenuItem(Icons.Rounded.Block, "Popup rules") { menu = false; sheet = "rules" }
                             MenuItem(Icons.Rounded.Settings, "Settings") { menu = false; sheet = "settings" }
                         }
                     }
@@ -146,13 +146,6 @@ fun Browser() {
                 if (tab.progress < 100) LinearProgressIndicator(progress = { tab.progress / 100f }, modifier = Modifier.fillMaxWidth())
             }
         },
-        floatingActionButton = {
-            if (!Engine.fullscreen && found.isNotEmpty()) FloatingActionButton({ sheet = "download" }) {
-                BadgedBox(badge = { Badge { Text("${found.size}") } }) {
-                    Icon(painterResource(R.drawable.ic_download), "Download video")
-                }
-            }
-        }
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
             if (tab.url.isEmpty()) Home { sheet = it } else AndroidView(
@@ -162,26 +155,8 @@ fun Browser() {
         }
     }
 
-    if (sheet == "download") ModalBottomSheet({ sheet = "" }) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            Text("Choose quality", Modifier.padding(16.dp), style = MaterialTheme.typography.titleLarge)
-            found.forEach { v ->
-                val label = if (v.height > 0) "${v.height}p" else "Video"
-                ListItem(
-                    leadingContent = { Tile(Icons.Rounded.Movie) },
-                    headlineContent = { Text(label) },
-                    supportingContent = { Text((if (v.hls) "HLS, " else "File, ") + android.net.Uri.parse(v.url).host, maxLines = 1) },
-                    trailingContent = { Text(if (v.bytes > 0) "≈ " + Formatter.formatShortFileSize(context, v.bytes) else "Size unknown") },
-                    modifier = Modifier.clickable {
-                        context.startForegroundService(Intent(context, DownloadService::class.java)
-                            .putExtra("url", v.url).putExtra("audio", v.audio).putExtra("headers", v.headers)
-                            .putExtra("hls", v.hls).putExtra("name", "${tab.title} $label"))
-                        sheet = "downloads"
-                    })
-            }
-        }
-    }
-
+    if (sheet == "download") DownloadSheet(tab.title, found, Detector.subs.filter { it.page == tab.url },
+        { sheet = "" }) { sheet = "downloads" }
     when (sheet) {
         "tabs" -> TabsPage { sheet = "" }
         "downloads" -> DownloadsPage({ sheet = "settings" }) { sheet = "" }
