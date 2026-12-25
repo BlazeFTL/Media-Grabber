@@ -9,7 +9,9 @@ import android.net.Uri
 import android.os.SystemClock
 import android.text.format.Formatter
 import android.widget.Toast
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
@@ -39,7 +41,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.json.JSONArray
 import org.json.JSONObject
-import kotlin.math.roundToInt
 
 object Config {
     private val values = mutableStateMapOf("connections" to 8, "parallel" to 3, "limit" to 0, "retries" to 3)
@@ -356,14 +357,27 @@ fun SettingsPage(close: () -> Unit) {
     var ask by remember { mutableStateOf("") }
     fun done() { Toast.makeText(context, "Cleared", Toast.LENGTH_SHORT).show() }
     Page("Settings", close) {
-        item { Setting(Icons.Rounded.Hub, "Connections per download", "connections", 1..32) { "$it" } }
-        item { Setting(Icons.Rounded.DynamicFeed, "Simultaneous downloads", "parallel", 1..6) { "$it" } }
-        item { Setting(Icons.Rounded.Speed, "Speed limit", "limit", 0..50) { if (it == 0) "Unlimited" else "$it MB/s" } }
-        item { Setting(Icons.Rounded.Replay, "Segment retries (HLS)", "retries", 0..10) { "$it" } }
-        item { Text("Browsing data", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleSmall) }
-        item { Item(Icons.Rounded.History, "Clear history", "Visited pages and recently closed tabs", onClick = { ask = "history" }) }
-        item { Item(Icons.Rounded.Cookie, "Clear cookies", "Signs you out of websites", onClick = { ask = "cookies" }) }
-        item { Item(Icons.Rounded.Cached, "Clear cache", "Cached pages, images and site icons", onClick = { ask = "cache" }) }
+        item { Section("Downloads") }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Setting(group(first = true), Icons.Rounded.Hub, "Connections per download", "More can be faster",
+                    "connections", listOf(1, 4, 8, 16, 24, 32))
+                Setting(group(), Icons.Rounded.DynamicFeed, "Simultaneous downloads", "Others wait in the queue",
+                    "parallel", (1..6).toList())
+                Setting(group(), Icons.Rounded.Speed, "Speed limit", "In MB per second",
+                    "limit", listOf(0, 1, 2, 5, 10, 20, 50)) { if (it == 0) "Off" else "$it" }
+                Setting(group(last = true), Icons.Rounded.Replay, "Retries", "For each failed part",
+                    "retries", listOf(0, 1, 3, 5, 10))
+            }
+        }
+        item { Section("Browsing data") }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Erase(group(first = true), Icons.Rounded.History, "Clear history", "Visited pages and recently closed tabs") { ask = "history" }
+                Erase(group(), Icons.Rounded.Cookie, "Clear cookies", "Signs you out of websites") { ask = "cookies" }
+                Erase(group(last = true), Icons.Rounded.Cached, "Clear cache", "Cached pages, images and site icons") { ask = "cache" }
+            }
+        }
     }
     if (ask.isNotEmpty()) Confirm("Clear $ask?", "This cannot be undone.", { ask = "" }) {
         when (ask) {
@@ -375,18 +389,59 @@ fun SettingsPage(close: () -> Unit) {
     }
 }
 
+private fun group(first: Boolean = false, last: Boolean = false): RoundedCornerShape {
+    val top = if (first) 28.dp else 6.dp
+    val bottom = if (last) 28.dp else 6.dp
+    return RoundedCornerShape(top, top, bottom, bottom)
+}
+
 @Composable
-private fun Setting(icon: ImageVector, title: String, key: String, range: IntRange, label: (Int) -> String) {
-    val value = Config[key]
-    Surface(shape = RoundedCornerShape(20.dp), color = Color.White) {
-        Column(Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Tile(icon)
-                Text(title, Modifier.weight(1f).padding(horizontal = 12.dp))
-                Text(label(value), color = MaterialTheme.colorScheme.primary)
-            }
-            Slider(value.toFloat(), { Config.set(key, it.roundToInt()) },
-                valueRange = range.first.toFloat()..range.last.toFloat())
+private fun Section(title: String) {
+    Text(title, Modifier.padding(start = 12.dp, top = 8.dp, bottom = 2.dp),
+        style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+}
+
+@Composable
+private fun Heading(icon: ImageVector, title: String, sub: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer), Alignment.Center) {
+            Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
         }
+        Column(Modifier.weight(1f).padding(start = 14.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun Setting(shape: RoundedCornerShape, icon: ImageVector, title: String, sub: String, name: String,
+                    options: List<Int>, label: (Int) -> String = { "$it" }) {
+    val value = Config[name]
+    Surface(Modifier.fillMaxWidth(), shape = shape, color = Color.White) {
+        Column(Modifier.padding(14.dp), Arrangement.spacedBy(12.dp)) {
+            Heading(icon, title, sub)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                (options + value).distinct().sorted().forEach { option ->
+                    key(option) {
+                        val on = option == value
+                        val corner by animateDpAsState(if (on) 22.dp else 10.dp, label = "corner")
+                        Surface({ Config.set(name, option) }, Modifier.weight(1f).height(44.dp), shape = RoundedCornerShape(corner),
+                            color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(label(option), maxLines = 1, style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Erase(shape: RoundedCornerShape, icon: ImageVector, title: String, sub: String, click: () -> Unit) {
+    Surface(click, Modifier.fillMaxWidth(), shape = shape, color = Color.White) {
+        Box(Modifier.padding(14.dp)) { Heading(icon, title, sub) }
     }
 }

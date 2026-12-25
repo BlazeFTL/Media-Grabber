@@ -105,7 +105,7 @@ fun Browser() {
     var field by remember { mutableStateOf(TextFieldValue()) }
     var view by remember { mutableStateOf<GeckoView?>(null) }
     val found = Detector.videos.filter { it.page == tab.url }.sortedByDescending { it.height }
-    fun all(value: String) = TextFieldValue(value, TextRange(0, value.length))
+    fun end(value: String) = TextFieldValue(value, TextRange(value.length))
     fun home() { tab.session.loadUri("about:blank") }
     fun snap() {
         val v = view ?: return
@@ -120,7 +120,7 @@ fun Browser() {
 
     LaunchedEffect(tab, tab.progress == 100) { if (tab.progress == 100) { delay(700); snap() } }
     LaunchedEffect(tab) { focus.clearFocus() }
-    LaunchedEffect(editing) { if (editing) { delay(80); field = all(tab.url) } }
+    LaunchedEffect(editing) { if (editing) { delay(80); field = end(tab.url) } }
 
     BackHandler(tab.url.isNotEmpty() || Engine.tabs.size > 1) {
         when {
@@ -147,7 +147,7 @@ fun Browser() {
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
                             keyboardActions = KeyboardActions(onGo = { val input = field.text; focus.clearFocus(); Engine.load(input) }),
                             modifier = Modifier.fillMaxSize().onFocusChanged {
-                                if (it.isFocused && !editing) field = all(tab.url)
+                                if (it.isFocused && !editing) field = end(tab.url)
                                 editing = it.isFocused
                             },
                             decorationBox = { input ->
