@@ -31,6 +31,7 @@ object YtDlp {
     fun supports(url: String) = sites.matches(url)
     fun engine(page: String) = choices[page] ?: if (social.matches(page)) 1 else 0
     fun choose(page: String, engine: Int) { choices[page] = engine }
+    fun reset(page: String) { choices.remove(page) }
 
     private fun show(text: String) = main.post { status = text }
     private fun prefs(c: Context) = c.getSharedPreferences("ytdlp", Context.MODE_PRIVATE)

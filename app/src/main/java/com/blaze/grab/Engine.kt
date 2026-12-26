@@ -306,6 +306,8 @@ object Engine {
             override fun onProgressChange(session: GeckoSession, progress: Int) { t.progress = progress }
             override fun onPageStart(session: GeckoSession, url: String) {
                 t.loads++
+                YtDlp.reset(t.url)
+                YtDlp.reset(url)
                 if (t == current) {
                     runtime.webExtensionController.setTabActive(session, true)
                     session.setActive(true)
