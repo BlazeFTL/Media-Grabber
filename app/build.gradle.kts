@@ -40,6 +40,7 @@ android {
 }
 dependencies {
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
+    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
     implementation(platform("androidx.compose:compose-bom:2025.05.01"))
     implementation("androidx.compose.material3:material3")

@@ -44,7 +44,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 object Config {
-    private val values = mutableStateMapOf("connections" to 8, "parallel" to 3, "limit" to 0, "retries" to 3)
+    private val values = mutableStateMapOf("connections" to 8, "parallel" to 3, "limit" to 0, "retries" to 3, "engine" to 0, "sort" to 0, "min" to 0)
     private var prefs: SharedPreferences? = null
     private var busy = 0
     private var window = 0L
@@ -109,38 +109,95 @@ fun BadgeButton(count: String, click: () -> Unit, icon: @Composable () -> Unit) 
 }
 
 @Composable
-fun DownloadSheet(title: String, videos: List<Video>, subs: List<Sub>, close: () -> Unit, started: () -> Unit) {
+private fun Choice(icon: ImageVector, name: String, options: List<Pair<Int, String>>) {
+    var open by remember { mutableStateOf(false) }
+    val value = Config[name]
+    Box {
+        FilterChip(value != 0, { open = true }, { Text(options.first { it.first == value }.second) },
+            leadingIcon = { Icon(icon, null, Modifier.size(18.dp)) })
+        DropdownMenu(open, { open = false }) {
+            options.forEach { (option, label) ->
+                DropdownMenuItem(text = { Text(label) }, onClick = { Config.set(name, option); open = false })
+            }
+        }
+    }
+}
+
+@Composable
+fun DownloadSheet(title: String, page: String, grabbed: List<Video>, subs: List<Sub>, close: () -> Unit, started: () -> Unit) {
     val context = LocalContext.current
-    var name by remember { mutableStateOf(title) }
+    val engine = Config["engine"]
+    val result = if (engine == 1) YtDlp.results[page] else null
+    var edited by remember { mutableStateOf<String?>(null) }
     var pick by remember { mutableStateOf("") }
     val chosen = remember { mutableStateListOf<String>() }
-    val video = videos.firstOrNull { it.url == pick } ?: videos.firstOrNull() ?: return
+    LaunchedEffect(engine, page) { if (engine == 1) YtDlp.load(context, page) }
+    val name = edited ?: result?.title?.ifEmpty { null } ?: title
+    val all = if (engine == 1) result?.videos ?: emptyList() else grabbed
+    val rank = compareBy<Video> { it.height }.thenBy { it.bytes }
+    val min = Config["min"] * 1024L
+    val videos = all.filter { it.bytes <= 0 || it.bytes >= min }.sortedWith(when (Config["sort"]) {
+        1 -> rank
+        2 -> compareByDescending<Video> { it.bytes }
+        3 -> compareBy<Video> { it.bytes }
+        else -> rank.reversed()
+    })
+    val best = videos.maxWithOrNull(rank)?.url
+    val video = videos.firstOrNull { it.url == pick } ?: videos.firstOrNull()
     fun size(v: Video) = if (v.bytes > 0) (if (v.hls) "≈ " else "") + Formatter.formatShortFileSize(context, v.bytes) else "Size unknown"
-    fun webm(v: Video) = v.url.substringBefore('?').endsWith(".webm") || v.url.contains("mime=video%2Fwebm")
+    fun webm(v: Video) = v.ext == "webm" || v.url.substringBefore('?').endsWith(".webm") || v.url.contains("mime=video%2Fwebm")
     fun quality(v: Video) = if (v.height > 0) "${v.height}p" else "Original"
     ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.padding(16.dp, 0.dp, 16.dp, 16.dp), Arrangement.spacedBy(10.dp)) {
             Text("Download", style = MaterialTheme.typography.titleLarge)
-            OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("File name") },
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                listOf("Grab", "yt-dlp").forEachIndexed { i, label ->
+                    SegmentedButton(engine == i, { Config.set("engine", i); pick = "" }, SegmentedButtonDefaults.itemShape(i, 2)) { Text(label) }
+                }
+            }
+            OutlinedTextField(name, { edited = it }, Modifier.fillMaxWidth(), label = { Text("File name") },
                 leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, null) },
-                suffix = { Text(if (webm(video)) ".webm" else ".mp4") },
+                suffix = { Text(if (video != null && webm(video)) ".webm" else ".mp4") },
                 singleLine = true, shape = RoundedCornerShape(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Choice(Icons.Rounded.SwapVert, "sort",
+                    listOf(0 to "Highest quality", 1 to "Lowest quality", 2 to "Largest size", 3 to "Smallest size"))
+                Choice(Icons.Rounded.FilterList, "min",
+                    listOf(0 to "All sizes", 500 to "Hide < 500 KB", 1024 to "Hide < 1 MB", 5120 to "Hide < 5 MB", 10240 to "Hide < 10 MB"))
+            }
             Column(Modifier.weight(1f, false).verticalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
-                videos.forEachIndexed { i, v ->
-                    val on = v.url == video.url
-                    val best = if (i == 0 && videos.size > 1) "  •  Best" else ""
-                    val tags = listOfNotNull(size(v), if (v.hls) "HLS" else if (webm(v)) "WEBM" else "MP4",
-                        if (v.seconds > 0) DateUtils.formatElapsedTime(v.seconds.toLong()) else null)
-                    Item(Icons.Rounded.HighQuality, v.res.ifEmpty { quality(v) } + best, "", on, { pick = v.url },
-                        lead = { Thumb(v) }, below = {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                tags.forEach { tag ->
-                                    Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
-                                        Text(tag, Modifier.padding(8.dp, 3.dp), maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                if (videos.isEmpty()) Column(Modifier.fillMaxWidth().padding(vertical = 24.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
+                    val error = if (engine == 1) YtDlp.errors[page] else null
+                    when {
+                        engine == 1 && YtDlp.loading[page] == true -> {
+                            CircularProgressIndicator()
+                            Text(YtDlp.status.ifEmpty { "Waiting…" })
+                        }
+                        error != null -> {
+                            Text(error)
+                            TextButton({ YtDlp.load(context, page, true) }) { Text("Retry") }
+                        }
+                        all.isNotEmpty() -> Text("All files are hidden by the size filter")
+                        else -> Text("Nothing detected. Play the video or switch to yt-dlp.")
+                    }
+                }
+                videos.forEach { v ->
+                    key(v.url) {
+                        val on = v.url == video?.url
+                        val mark = if (v.url == best && videos.size > 1) "  •  Best" else ""
+                        val tags = listOfNotNull(size(v), if (v.hls) "HLS" else if (webm(v)) "WEBM" else "MP4", v.codec.ifEmpty { null },
+                            if (v.seconds > 0) DateUtils.formatElapsedTime(v.seconds.toLong()) else null)
+                        Item(Icons.Rounded.HighQuality, v.res.ifEmpty { quality(v) } + mark, "", on, { pick = v.url },
+                            lead = { Thumb(v) }, below = {
+                                Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
+                                    tags.forEach { tag ->
+                                        Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                                            Text(tag, Modifier.padding(8.dp, 3.dp), maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                                        }
                                     }
                                 }
-                            }
-                        }) { RadioButton(on, null) }
+                            }) { RadioButton(on, null) }
+                    }
                 }
                 if (subs.isNotEmpty()) Text("Subtitles (${subs.size})", style = MaterialTheme.typography.titleSmall)
                 subs.forEach { s ->
@@ -153,13 +210,15 @@ fun DownloadSheet(title: String, videos: List<Video>, subs: List<Sub>, close: ()
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FilledTonalButton(close, Modifier.weight(1f).height(52.dp)) { Label(Icons.Rounded.Close, "Cancel") }
                 Button({
-                    val extra = subs.filter { it.url in chosen }
-                        .map { JSONObject().put("url", it.url).put("lang", it.lang).put("headers", it.headers) }
-                    Downloads.add(context, name.ifBlank { title }, JSONObject().put("url", video.url)
-                        .put("audio", video.audio ?: "").put("headers", video.headers).put("hls", video.hls)
-                        .put("total", video.bytes).put("res", quality(video)).put("subs", JSONArray(extra)))
-                    started()
-                }, Modifier.weight(1f).height(52.dp)) { Label(Icons.Rounded.Download, "Download") }
+                    video?.let { v ->
+                        val extra = subs.filter { it.url in chosen }
+                            .map { JSONObject().put("url", it.url).put("lang", it.lang).put("headers", it.headers) }
+                        Downloads.add(context, name.ifBlank { title }, JSONObject().put("url", v.url)
+                            .put("audio", v.audio ?: "").put("headers", v.headers).put("hls", v.hls).put("ext", v.ext)
+                            .put("total", v.bytes).put("res", quality(v)).put("subs", JSONArray(extra)))
+                        started()
+                    }
+                }, Modifier.weight(1f).height(52.dp), enabled = video != null) { Label(Icons.Rounded.Download, "Download") }
             }
         }
     }
@@ -383,6 +442,11 @@ fun SettingsPage(close: () -> Unit) {
                 Setting(group(last = true), Icons.Rounded.Replay, "Retries", "For each failed part",
                     "retries", listOf(0, 1, 3, 5, 10))
             }
+        }
+        item { Section("yt-dlp") }
+        item {
+            Erase(group(first = true, last = true), Icons.Rounded.SystemUpdate, "Update yt-dlp",
+                YtDlp.status.ifEmpty { "Checked weekly" }) { YtDlp.update(context) }
         }
         item { Section("Browsing data") }
         item {

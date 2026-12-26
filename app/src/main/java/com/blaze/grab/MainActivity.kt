@@ -104,7 +104,7 @@ fun Browser() {
     var editing by remember { mutableStateOf(false) }
     var field by remember { mutableStateOf(TextFieldValue()) }
     var view by remember { mutableStateOf<GeckoView?>(null) }
-    val found = Detector.videos.filter { it.page == tab.url }.map { Detector.paired(it) }
+    val found = Detector.videos.filter { Detector.same(it.page, tab.url) }.map { Detector.paired(it) }
         .distinctBy { if (it.seconds > 0) listOf(it.height, it.res, it.seconds, it.bytes) else it.url }
         .sortedWith(compareByDescending<Video> { it.height }.thenByDescending { it.bytes })
     fun end(value: String) = TextFieldValue(value, TextRange(value.length))
@@ -221,8 +221,9 @@ fun Browser() {
             }
         },
         floatingActionButton = {
-            if (!Engine.fullscreen && !editing && found.isNotEmpty())
-                BadgedBox(badge = { Badge { Text("${found.size}") } }) {
+            if (!Engine.fullscreen && !editing && tab.url.startsWith("http") &&
+                (found.isNotEmpty() || YtDlp.supports(tab.url) || Config["engine"] == 1))
+                BadgedBox(badge = { if (found.isNotEmpty()) Badge { Text("${found.size}") } }) {
                     FloatingActionButton({ sheet = "download" }, containerColor = MaterialTheme.colorScheme.primary, contentColor = Color.White) {
                         Icon(Icons.Rounded.Download, "Download")
                     }
@@ -251,7 +252,7 @@ fun Browser() {
         }
     }
 
-    if (sheet == "download") DownloadSheet(tab.title, found, Detector.subs.filter { it.page == tab.url }, { sheet = "" }) {
+    if (sheet == "download") DownloadSheet(tab.title, tab.url, found, Detector.subs.filter { Detector.same(it.page, tab.url) }, { sheet = "" }) {
         sheet = ""
         Toast.makeText(context, "Download added", Toast.LENGTH_SHORT).show()
     }

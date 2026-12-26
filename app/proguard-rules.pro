@@ -10,3 +10,9 @@
 -keep class * extends com.google.protobuf.GeneratedMessageLite { *; }
 -dontwarn com.google.re2j.**
 -dontwarn javax.script.**
+
+-keep class com.yausername.** { *; }
+-keep class com.fasterxml.jackson.** { *; }
+-keep class org.apache.commons.compress.archivers.zip.** { *; }
+-dontwarn com.fasterxml.jackson.**
+-dontwarn org.apache.commons.compress.**

@@ -27,7 +27,7 @@ import kotlin.concurrent.thread
 import kotlin.math.abs
 
 data class Video(val url: String, val audio: String?, val page: String, val headers: String, val height: Int, val bytes: Long, val hls: Boolean, val thumb: String = "", val preview: String = "",
-    val res: String = "", val seconds: Int = 0, val silent: Boolean = false)
+    val res: String = "", val seconds: Int = 0, val silent: Boolean = false, val ext: String = "", val codec: String = "")
 
 object Http {
     fun open(url: String, headers: String, method: String = "GET"): HttpURLConnection {
@@ -116,6 +116,18 @@ object Detector {
     private val main = Handler(Looper.getMainLooper())
     private fun path(url: String) = url.substringBefore('?')
 
+    private val tracking = Regex("utm_\\w+|igsh|igshid|img_index|fbclid|mibextid|rdid|share_url|sfnsn|ref|s|t|si|feature|__cft__.*|__tn__")
+
+    private fun key(url: String): String {
+        val plain = url.substringBefore('#')
+        val query = plain.substringAfter('?', "").split('&')
+            .filter { it.isNotEmpty() && !tracking.matches(it.substringBefore('=')) }.joinToString("&")
+        return plain.substringBefore('?').substringAfter("://").removePrefix("www.").removePrefix("m.")
+            .replace("/reels/", "/reel/").removeSuffix("/") + "?" + query
+    }
+
+    fun same(a: String, b: String) = a == b || key(a) == key(b)
+
     fun found(url: String, page: String, headers: String, hls: Boolean, size: Long) {
         if (YouTube.owns(page) || page in Facebook.done) return
         pool.execute { runCatching {
@@ -134,7 +146,9 @@ object Detector {
         if (key in variants || sounds.any { path(it.url) == key }) return@post
         val i = videos.indexOfFirst { path(it.url) == key }
         if (i >= 0) {
-            if (videos[i].thumb.isEmpty()) videos[i] = videos[i].copy(url = v.url, page = v.page, headers = v.headers)
+            val old = videos[i]
+                val keep = old.headers.contains("\"cookie\"", true) && !v.headers.contains("\"cookie\"", true)
+                if (old.thumb.isEmpty()) videos[i] = if (keep) old.copy(page = v.page) else old.copy(url = v.url, page = v.page, headers = v.headers)
             return@post
         }
         videos.add(0, v)

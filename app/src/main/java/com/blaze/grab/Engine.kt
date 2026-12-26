@@ -78,6 +78,7 @@ object Engine {
                     return null
                 }
             }, "browser")
+            tabs.forEach { if (it.url.startsWith("http")) it.session.loadUri(it.url) }
         }
     }
 
@@ -228,6 +229,14 @@ object Engine {
                 return GeckoResult.fromValue(prompt.confirm(AllowOrDeny.ALLOW))
             }
         }
+        s.permissionDelegate = object : PermissionDelegate {
+            override fun onContentPermissionRequest(session: GeckoSession, perm: PermissionDelegate.ContentPermission): GeckoResult<Int>? {
+                val autoplay = perm.permission == PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE ||
+                    perm.permission == PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE
+                return GeckoResult.fromValue(if (autoplay) PermissionDelegate.ContentPermission.VALUE_ALLOW
+                    else PermissionDelegate.ContentPermission.VALUE_PROMPT)
+            }
+        }
         s.contentDelegate = object : ContentDelegate {
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 t.title = title ?: t.url
@@ -239,7 +248,10 @@ object Engine {
         s.progressDelegate = object : ProgressDelegate {
             override fun onProgressChange(session: GeckoSession, progress: Int) { t.progress = progress }
             override fun onPageStart(session: GeckoSession, url: String) {
-                if (t == current) runtime.webExtensionController.setTabActive(session, true)
+                if (t == current) {
+                    runtime.webExtensionController.setTabActive(session, true)
+                    session.setActive(true)
+                }
                 reschedule(t, 8000)
             }
             override fun onPageStop(session: GeckoSession, success: Boolean) {
@@ -257,10 +269,13 @@ object Engine {
 
     fun select(t: Tab) {
         val ext = runtime.webExtensionController
-        current?.session?.takeIf { it.isOpen }?.let { ext.setTabActive(it, false) }
+        current?.takeIf { it != t && it.session.isOpen }?.let { ext.setTabActive(it.session, false); it.session.setActive(false) }
         current = t
         t.hidden = false
-        if (t.session.isOpen) ext.setTabActive(t.session, true)
+        if (t.session.isOpen) {
+            ext.setTabActive(t.session, true)
+            t.session.setActive(true)
+        }
     }
 
     fun close(t: Tab) {

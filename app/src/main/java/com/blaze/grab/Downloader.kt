@@ -370,7 +370,9 @@ class DownloadService : Service() {
             }
         } }
         val audio = job.spec.optString("audio")
-        if (audio.isEmpty()) return listOf(publish(part, job.name, if (url.substringBefore('?').endsWith(".webm")) "webm" else "mp4"))
+        val webm = job.spec.optString("ext") == "webm" || url.substringBefore('?').endsWith(".webm") || url.contains("mime=video%2Fwebm")
+        val extension = if (webm) "webm" else "mp4"
+        if (audio.isEmpty()) return listOf(publish(part, job.name, extension))
         fun range(from: Long, to: Long) = JSONObject(headers).put("Range", "bytes=$from-$to").toString()
         val info = Http.open(audio, range(0, 0))
         val total = info.getHeaderField("Content-Range")?.substringAfter('/')?.toLongOrNull() ?: error("Audio size unknown")
@@ -389,10 +391,18 @@ class DownloadService : Service() {
         val muxed = File(part.path + ".mux")
         muxed.delete()
         job.status = "Converting"
-        val webm = url.contains("mime=video%2Fwebm")
-        remux(job, listOf(part, sound), muxed, progress,
-            if (webm) MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM else MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        val saved = publish(muxed, job.name, if (webm) "webm" else "mp4")
+        val converted = runCatching {
+            remux(job, listOf(part, sound), muxed, progress,
+                if (webm) MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM else MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        }
+        check(job.stop == null)
+        if (converted.isFailure) {
+            muxed.delete()
+            job.spec.put("note", "Merge failed, saved separately")
+            val track = sound.copyTo(target("${job.name} audio", if (webm) "webm" else "m4a"), true)
+            return listOf(publish(part, job.name, extension), track)
+        }
+        val saved = publish(muxed, job.name, extension)
         part.delete()
         return listOf(saved)
     }
