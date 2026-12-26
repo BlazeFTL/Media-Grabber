@@ -18,6 +18,8 @@ object YtDlp {
 
     private const val DAY = 86_400_000L
     private val sites = Regex("^https?://([\\w-]+\\.)*(facebook\\.com/(reel|watch|share/[rv]/|[^/]+/videos/)|fb\\.watch/|instagram\\.com/([^/]+/)?(reel|reels|p|tv)/|tiktok\\.com/.*video/|(twitter|x)\\.com/[^/]+/status/|youtube\\.com/(watch|shorts/|live/)|youtu\\.be/|vimeo\\.com/\\d|dailymotion\\.com/video/).*")
+    private val social = Regex("^https?://([\\w-]+\\.)*(facebook\\.com/(reel/|watch/?\\?|share/[rv]/|[^/]+/videos/|story\\.php|video\\.php)|fb\\.watch/|instagram\\.com/([^/]+/)?(reel|reels|p|tv)/).*")
+    private val choices = mutableStateMapOf<String, Int>()
     private val queue = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var ready = false
@@ -28,6 +30,8 @@ object YtDlp {
     var status by mutableStateOf("")
 
     fun supports(url: String) = sites.matches(url)
+    fun engine(page: String) = choices[page] ?: if (social.matches(page)) 1 else 0
+    fun choose(page: String, engine: Int) { choices[page] = engine }
 
     private fun show(text: String) = main.post { status = text }
     private fun prefs(c: Context) = c.getSharedPreferences("ytdlp", Context.MODE_PRIVATE)

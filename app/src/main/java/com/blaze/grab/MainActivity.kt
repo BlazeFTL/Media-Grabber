@@ -222,7 +222,7 @@ fun Browser() {
         },
         floatingActionButton = {
             if (!Engine.fullscreen && !editing && tab.url.startsWith("http") &&
-                (found.isNotEmpty() || YtDlp.supports(tab.url) || Config["engine"] == 1))
+                (found.isNotEmpty() || YtDlp.supports(tab.url)))
                 BadgedBox(badge = { if (found.isNotEmpty()) Badge { Text("${found.size}") } }) {
                     FloatingActionButton({ sheet = "download" }, containerColor = MaterialTheme.colorScheme.primary, contentColor = Color.White) {
                         Icon(Icons.Rounded.Download, "Download")

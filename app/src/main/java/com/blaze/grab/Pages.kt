@@ -44,7 +44,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 object Config {
-    private val values = mutableStateMapOf("connections" to 8, "parallel" to 3, "limit" to 0, "retries" to 3, "engine" to 0, "sort" to 0, "min" to 0)
+    private val values = mutableStateMapOf("connections" to 8, "parallel" to 3, "limit" to 0, "retries" to 3, "sort" to 0, "min" to 0)
     private var prefs: SharedPreferences? = null
     private var busy = 0
     private var window = 0L
@@ -126,7 +126,7 @@ private fun Choice(icon: ImageVector, name: String, options: List<Pair<Int, Stri
 @Composable
 fun DownloadSheet(title: String, page: String, grabbed: List<Video>, subs: List<Sub>, close: () -> Unit, started: () -> Unit) {
     val context = LocalContext.current
-    val engine = Config["engine"]
+    val engine = YtDlp.engine(page)
     val result = if (engine == 1) YtDlp.results[page] else null
     var edited by remember { mutableStateOf<String?>(null) }
     var pick by remember { mutableStateOf("") }
@@ -151,8 +151,8 @@ fun DownloadSheet(title: String, page: String, grabbed: List<Video>, subs: List<
         Column(Modifier.padding(16.dp, 0.dp, 16.dp, 16.dp), Arrangement.spacedBy(10.dp)) {
             Text("Download", style = MaterialTheme.typography.titleLarge)
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                listOf("Grab", "yt-dlp").forEachIndexed { i, label ->
-                    SegmentedButton(engine == i, { Config.set("engine", i); pick = "" }, SegmentedButtonDefaults.itemShape(i, 2)) { Text(label) }
+                listOf(if (YouTube.owns(page)) "NewPipe" else "Grab", "yt-dlp").forEachIndexed { i, label ->
+                    SegmentedButton(engine == i, { YtDlp.choose(page, i); pick = "" }, SegmentedButtonDefaults.itemShape(i, 2)) { Text(label) }
                 }
             }
             OutlinedTextField(name, { edited = it }, Modifier.fillMaxWidth(), label = { Text("File name") },
