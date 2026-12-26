@@ -136,7 +136,7 @@ object Engine {
         when (Rules.map[link.id]) {
             false -> {}
             true -> main.post { link.open(app) }
-            null -> if (appLink == null && (gesture || stayed != link.id + current?.url)) appLink = link
+            null -> { if (appLink == null && (gesture || stayed != link.id + current?.url)) appLink = link }
         }
     }
 
