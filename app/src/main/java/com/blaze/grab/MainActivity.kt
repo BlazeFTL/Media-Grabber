@@ -8,6 +8,7 @@ import android.widget.Toast
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextRange
@@ -53,12 +54,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import org.mozilla.geckoview.GeckoView
 
-private val Light = lightColorScheme(
-    primary = Color(0xFF5E35B1), primaryContainer = Color(0xFFEDE7FB), onPrimaryContainer = Color(0xFF22005D),
-    secondaryContainer = Color(0xFFEDE7FB), background = Color(0xFFF6F5FA), surface = Color(0xFFF6F5FA),
-    surfaceContainerLow = Color(0xFFF6F5FA), surfaceContainer = Color.White, surfaceContainerHigh = Color.White,
-    surfaceContainerHighest = Color(0xFFE9E7F0))
-
 class MainActivity : ComponentActivity() {
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { askFiles() }
 
@@ -74,11 +69,12 @@ class MainActivity : ComponentActivity() {
         Engine.start(this)
         Config.load(this)
         Downloads.load(this)
+        Updater.start(this)
         if (Engine.tabs.isEmpty()) { Engine.restore(); Engine.newTab(); intent?.dataString?.let { Engine.load(it) } }
         if (state == null) {
             if (Build.VERSION.SDK_INT >= 33) notifications.launch("android.permission.POST_NOTIFICATIONS") else askFiles()
         }
-        setContent { MaterialTheme(colorScheme = Light) { Browser() } }
+        setContent { MaterialTheme(colorScheme = Themes.scheme()) { Browser() } }
     }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -224,7 +220,9 @@ fun Browser() {
             if (!Engine.fullscreen && !editing && tab.url.startsWith("http") &&
                 (found.isNotEmpty() || YtDlp.supports(tab.url)))
                 BadgedBox(badge = { if (found.isNotEmpty()) Badge { Text("${found.size}") } }) {
-                    FloatingActionButton({ sheet = "download" }, containerColor = MaterialTheme.colorScheme.primary, contentColor = Color.White) {
+                    FloatingActionButton({ sheet = "download" }, Modifier.shadow(6.dp, RoundedCornerShape(16.dp)).background(Themes.brush()),
+                        shape = RoundedCornerShape(16.dp), containerColor = Color.Transparent, contentColor = Color.White,
+                        elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp)) {
                         Icon(Icons.Rounded.Download, "Download")
                     }
                 }
@@ -284,6 +282,7 @@ fun Browser() {
         },
         confirmButton = { Button({ Store.uboAsked = true; Engine.openUbo(context, "#3p-filters.html") }) { Text("Configure filters") } },
         dismissButton = { TextButton({ Store.uboAsked = true }) { Text("Later") } })
+    if (Store.uboAsked || Engine.uboUrl == null) UpdateDialog()
     PagePrompt()
     PopupDialog()
     UboPanel()

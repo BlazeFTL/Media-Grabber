@@ -44,7 +44,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 object Config {
-    private val values = mutableStateMapOf("connections" to 8, "parallel" to 3, "limit" to 0, "retries" to 3, "sort" to 0, "min" to 0)
+    private val values = mutableStateMapOf("connections" to 8, "parallel" to 3, "limit" to 0, "retries" to 3, "sort" to 0, "min" to 0, "theme" to 0, "check" to 7)
     private var prefs: SharedPreferences? = null
     private var busy = 0
     private var window = 0L
@@ -209,7 +209,7 @@ fun DownloadSheet(title: String, page: String, grabbed: List<Video>, subs: List<
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FilledTonalButton(close, Modifier.weight(1f).height(52.dp)) { Label(Icons.Rounded.Close, "Cancel") }
-                Button({
+                AccentButton({
                     video?.let { v ->
                         val extra = subs.filter { it.url in chosen }
                             .map { JSONObject().put("url", it.url).put("lang", it.lang).put("headers", it.headers) }
@@ -269,7 +269,7 @@ fun Home() {
                 Image(painterResource(R.drawable.icon_bg), null, Modifier.fillMaxSize())
                 Image(painterResource(R.drawable.icon_fg), null, Modifier.fillMaxSize().scale(1.3f))
             }
-            Text("Media Grabber", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
+            Text("Media Grabber", style = MaterialTheme.typography.headlineMedium.copy(brush = Themes.brush()))
         }
         Row(Modifier.fillMaxWidth(), Arrangement.Center, Alignment.CenterVertically) {
             Icon(Icons.Rounded.Download, null, Modifier.size(18.dp), MaterialTheme.colorScheme.primary)
@@ -430,6 +430,19 @@ fun SettingsPage(close: () -> Unit) {
     var ask by remember { mutableStateOf("") }
     fun done() { Toast.makeText(context, "Cleared", Toast.LENGTH_SHORT).show() }
     Page("Settings", close) {
+        item { Section("Theme") }
+        item { ThemePicker(group(first = true, last = true)) }
+        item { Section("App updates") }
+        item {
+            val release = Updater.release
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Setting(group(first = true), Icons.Rounded.Schedule, "Check for updates", "From GitHub releases",
+                    "check", listOf(7, 15, 30)) { if (it == 7) "Weekly" else if (it == 15) "15 Days" else "Monthly" }
+                Erase(group(last = release == null), Icons.Rounded.Refresh, "Check now",
+                    Updater.status.ifEmpty { "Installed ${Updater.current}" }) { Updater.check(true) }
+                if (release != null) UpdateRow(group(last = true), release)
+            }
+        }
         item { Section("Downloads") }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -504,14 +517,56 @@ private fun Setting(shape: RoundedCornerShape, icon: ImageVector, title: String,
                     key(option) {
                         val on = option == value
                         val corner by animateDpAsState(if (on) 22.dp else 10.dp, label = "corner")
-                        Surface({ Config.set(name, option) }, Modifier.weight(1f).height(44.dp), shape = RoundedCornerShape(corner),
-                            color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest) {
+                        Surface({ Config.set(name, option) }, Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(corner))
+                            .then(if (on) Modifier.background(Themes.brush()) else Modifier), shape = RoundedCornerShape(corner),
+                            color = if (on) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHighest,
+                            contentColor = if (on) Color.White else MaterialTheme.colorScheme.onSurface) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(label(option), maxLines = 1, style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemePicker(shape: RoundedCornerShape) {
+    Surface(Modifier.fillMaxWidth(), shape = shape, color = Color.White) {
+        Column(Modifier.padding(14.dp), Arrangement.spacedBy(8.dp)) {
+            listOf("Solid" to Themes.solid, "Mixed" to Themes.mixed).forEach { (title, list) ->
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                list.chunked(4).forEach { row ->
+                    Row(Modifier.fillMaxWidth()) {
+                        row.forEach { accent ->
+                            val index = Themes.all.indexOf(accent)
+                            Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable { Config.set("theme", index) }.padding(vertical = 6.dp),
+                                Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
+                                Box(Modifier.size(44.dp).clip(CircleShape).background(Themes.brush(accent)), Alignment.Center) {
+                                    if (index == Config["theme"]) Icon(Icons.Rounded.Check, "Selected", tint = Color.White)
+                                }
+                                Text(accent.name, maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdateRow(shape: RoundedCornerShape, release: Updater.Release) {
+    val context = LocalContext.current
+    Surface(Modifier.fillMaxWidth(), shape = shape, color = Color.White) {
+        Column(Modifier.padding(14.dp), Arrangement.spacedBy(10.dp)) {
+            Heading(Icons.Rounded.NewReleases, "Version ${release.version} available", "Installed ${Updater.current}")
+            if (Updater.percent >= 0) LinearProgressIndicator(progress = { Updater.percent / 100f }, modifier = Modifier.fillMaxWidth())
+            Row(Modifier.fillMaxWidth(), Arrangement.End, Alignment.CenterVertically) {
+                IgnoreButton()
+                AccentButton({ Updater.install(context) }, enabled = Updater.percent < 0) { Text("Update") }
             }
         }
     }

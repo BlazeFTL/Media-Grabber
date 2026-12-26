@@ -1,7 +1,6 @@
 package com.blazeftl.grabber
 
 import android.content.Context
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -154,7 +153,6 @@ object YtDlp {
         val preview = usable.lastOrNull { !audioOnly(it) && !videoOnly(it) && !hls(it) }?.text("url") ?: ""
         return usable.filter { !audioOnly(it) }.mapNotNull { f ->
             val name = f.text("vcodec")
-            if (name.startsWith("av01") && Build.VERSION.SDK_INT < 34) return@mapNotNull null
             val audio = if (videoOnly(f)) sound(f) else null
             if (videoOnly(f) && audio == null && sounds.isNotEmpty()) return@mapNotNull null
             val w = f.number("width").toInt()

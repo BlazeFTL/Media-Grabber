@@ -1,6 +1,5 @@
 package com.blazeftl.grabber
 
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -62,7 +61,7 @@ object Facebook {
                 }
                 val audio = reps.filter { it.get("mimeType").startsWith("audio") }.maxByOrNull { it.get("bandwidth").toLongOrNull() ?: 0L }
                 val preview = direct.firstOrNull() ?: ""
-                val dash = reps.filter { it.get("mimeType").startsWith("video") && (Build.VERSION.SDK_INT >= 34 || !it.get("codecs").startsWith("av01")) }
+                val dash = reps.filter { it.get("mimeType").startsWith("video") }
                     .map {
                         val height = minOf(it.get("width").toIntOrNull() ?: 0, it.get("height").toIntOrNull() ?: 0)
                         Video(it.url, audio?.url, page, plain, height, it.bytes + (audio?.bytes ?: 0L), false, thumb, preview)

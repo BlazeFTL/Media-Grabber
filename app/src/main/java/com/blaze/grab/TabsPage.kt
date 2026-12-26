@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -184,7 +185,7 @@ private fun Action(icon: ImageVector, label: String, modifier: Modifier, main: B
     Column(modifier.clip(RoundedCornerShape(20.dp)).clickable(onClick = click).padding(vertical = 4.dp),
         Arrangement.spacedBy(2.dp), Alignment.CenterHorizontally) {
         Box(Modifier.size(52.dp, 40.dp).clip(CircleShape)
-            .background(if (main) MaterialTheme.colorScheme.primary else Color.Transparent), Alignment.Center) {
+            .background(if (main) Themes.brush() else SolidColor(Color.Transparent)), Alignment.Center) {
             Icon(icon, null, Modifier.size(30.dp), if (main) Color.White else MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Text(label, maxLines = 1, style = MaterialTheme.typography.labelMedium)

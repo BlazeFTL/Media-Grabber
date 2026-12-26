@@ -9,6 +9,8 @@ import android.net.Uri
 import android.os.*
 import android.text.format.Formatter
 import androidx.compose.runtime.*
+import androidx.media3.common.util.MediaFormatUtil
+import androidx.media3.muxer.Mp4Muxer
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -544,43 +546,61 @@ class DownloadService : Service() {
     }
 
     private fun remux(job: Download, inputs: List<File>, out: File, progress: (Int, Long) -> Unit, format: Int = MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4) {
-        val muxer = MediaMuxer(out.path, format)
         val sources = mutableListOf<MediaExtractor>()
+        var muxer: MediaMuxer? = null
+        var stream: FileOutputStream? = null
         val total = inputs.sumOf { it.length() }.coerceAtLeast(1)
         var written = 0L
         try {
-            val tracks = inputs.map { file ->
+            val formats = inputs.map { file ->
                 val source = MediaExtractor().also { sources.add(it); it.setDataSource(file.path) }
-                (0 until source.trackCount).filter {
-                    val mime = source.getTrackFormat(it).getString(MediaFormat.KEY_MIME) ?: ""
+                (0 until source.trackCount).map { it to source.getTrackFormat(it) }.filter { (_, f) ->
+                    val mime = f.getString(MediaFormat.KEY_MIME) ?: ""
                     mime.startsWith("video/") || mime.startsWith("audio/")
-                }.associateWith { source.selectTrack(it); muxer.addTrack(source.getTrackFormat(it)) }
+                }.onEach { (i, _) -> source.selectTrack(i) }.toMap()
             }
-            muxer.start()
+            val own = Build.VERSION.SDK_INT < 34 && format == MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4 &&
+                formats.any { map -> map.values.any { it.getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AV1 } }
+            val media3 = if (own) Mp4Muxer.Builder(FileOutputStream(out).also { stream = it }).build() else null
+            if (!own) muxer = MediaMuxer(out.path, format)
+            val tracks = formats.map { map ->
+                map.mapValues { (_, f) -> media3?.addTrack(MediaFormatUtil.createFormatFromMediaFormat(f)) ?: muxer!!.addTrack(f) }
+            }
+            muxer?.start()
             val buffer = ByteBuffer.allocateDirect(8 shl 20)
             val info = MediaCodec.BufferInfo()
             val active = sources.zip(tracks).toMutableList()
             while (active.isNotEmpty()) {
                 val next = active.minBy { it.first.sampleTime }
                 val (source, map) = next
+                buffer.clear()
                 val n = source.readSampleData(buffer, 0)
                 if (n < 0) {
                     active.remove(next)
                     continue
                 }
-                val key = source.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
-                info.set(0, n, source.sampleTime, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
-                muxer.writeSampleData(map.getValue(source.sampleTrackIndex), buffer, info)
+                val flags = if (source.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                val track = map.getValue(source.sampleTrackIndex)
+                if (media3 != null) {
+                    buffer.position(0)
+                    buffer.limit(n)
+                    media3.writeSampleData(track, buffer, androidx.media3.muxer.BufferInfo(source.sampleTime, n, flags))
+                } else {
+                    info.set(0, n, source.sampleTime, flags)
+                    muxer!!.writeSampleData(track, buffer, info)
+                }
                 if (job.stop != null) error("Cancelled")
                 written += n
                 val percent = (written * 100 / total).toInt().coerceAtMost(99)
                 if (percent != job.percent) progress(percent, job.bytes)
                 source.advance()
             }
-            muxer.stop()
+            muxer?.stop()
+            media3?.close()
         } finally {
             sources.forEach { it.release() }
-            muxer.release()
+            muxer?.release()
+            stream?.close()
         }
     }
 }
