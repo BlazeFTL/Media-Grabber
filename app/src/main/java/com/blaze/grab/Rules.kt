@@ -7,10 +7,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -50,6 +52,25 @@ object Rules {
         map.remove(name)
         prefs?.edit()?.remove(name)?.apply()
     }
+}
+
+@Composable
+fun AppLinkDialog() {
+    val link = Engine.appLink ?: return
+    val context = LocalContext.current
+    val wide = Modifier.fillMaxWidth()
+    AlertDialog(
+        onDismissRequest = { Engine.stay() },
+        icon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, null) },
+        title = { Text("Open ${link.name}?") },
+        text = { Text("This page wants to continue in the ${link.name} app.") },
+        confirmButton = {
+            Column(wide, Arrangement.spacedBy(4.dp)) {
+                Button({ Engine.appLink = null; link.open(context) }, wide) { Label(Icons.AutoMirrored.Rounded.OpenInNew, "Open app") }
+                FilledTonalButton({ Engine.stay() }, wide) { Label(Icons.Rounded.Close, "Stay here") }
+                OutlinedButton({ Rules.set(link.id, false); Engine.appLink = null }, wide) { Label(Icons.Rounded.Block, "Never ask again") }
+            }
+        })
 }
 
 @Composable

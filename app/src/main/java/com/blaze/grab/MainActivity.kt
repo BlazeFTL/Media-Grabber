@@ -29,6 +29,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -100,6 +106,8 @@ fun Browser() {
     var editing by remember { mutableStateOf(false) }
     var field by remember { mutableStateOf(TextFieldValue()) }
     var view by remember { mutableStateOf<GeckoView?>(null) }
+    var shift by remember(tab, tab.url, tab.loads) { mutableStateOf(Offset.Zero) }
+    val screen = LocalConfiguration.current
     val found = Detector.videos.filter { Detector.same(it.page, tab.url) }.map { Detector.paired(it) }
         .distinctBy { if (it.seconds > 0) listOf(it.height, it.res, it.seconds, it.bytes) else it.url }
         .sortedWith(compareByDescending<Video> { it.height }.thenByDescending { it.bytes })
@@ -219,7 +227,15 @@ fun Browser() {
         floatingActionButton = {
             if (!Engine.fullscreen && !editing && tab.url.startsWith("http") &&
                 (found.isNotEmpty() || YtDlp.supports(tab.url)))
-                BadgedBox(badge = { if (found.isNotEmpty()) Badge { Text("${found.size}") } }) {
+                BadgedBox(modifier = Modifier.offset { IntOffset(shift.x.roundToInt(), shift.y.roundToInt()) }
+                    .pointerInput(tab, tab.url, tab.loads) {
+                        detectDragGestures { change, amount ->
+                            change.consume()
+                            val edge = 8.dp.toPx()
+                            shift = Offset((shift.x + amount.x).coerceIn(-(screen.screenWidthDp - 88).dp.toPx(), edge),
+                                (shift.y + amount.y).coerceIn(-(screen.screenHeightDp - 180).dp.toPx(), edge))
+                        }
+                    }, badge = { if (found.isNotEmpty()) Badge { Text("${found.size}") } }) {
                     FloatingActionButton({ sheet = "download" }, Modifier.shadow(6.dp, RoundedCornerShape(16.dp)).background(Themes.brush()),
                         shape = RoundedCornerShape(16.dp), containerColor = Color.Transparent, contentColor = Color.White,
                         elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp)) {
@@ -285,5 +301,6 @@ fun Browser() {
     if (Store.uboAsked || Engine.uboUrl == null) UpdateDialog()
     PagePrompt()
     PopupDialog()
+    AppLinkDialog()
     UboPanel()
 }

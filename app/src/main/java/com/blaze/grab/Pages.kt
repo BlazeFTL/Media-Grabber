@@ -6,6 +6,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
+import android.os.Environment
+import android.provider.DocumentsContract
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import java.io.File
 import android.os.SystemClock
 import android.text.format.DateUtils
 import android.text.format.Formatter
@@ -51,9 +57,16 @@ object Config {
     private var used = 0L
     private val gate = Any()
 
+    private var chosen by mutableStateOf("")
+    var folder: String
+        get() = chosen.ifEmpty { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).path }
+        set(value) { chosen = value; prefs?.edit()?.putString("folder", value)?.apply() }
+    val custom get() = chosen.isNotEmpty()
+
     fun load(c: Context) {
         val p = c.getSharedPreferences("config", Context.MODE_PRIVATE)
         prefs = p
+        chosen = p.getString("folder", "") ?: ""
         values.keys.toList().forEach { values[it] = p.getInt(it, values.getValue(it)) }
     }
     operator fun get(key: String) = values.getValue(key)
@@ -342,8 +355,10 @@ fun RulesPage(close: () -> Unit) {
         }
         if (Rules.map.isEmpty()) item { Text("No rules yet") }
         items(Rules.map.entries.map { it.key to it.value }.sortedBy { it.first }) { (name, allow) ->
-            Item(if (allow) Icons.Rounded.CheckCircle else Icons.Rounded.Block, name,
-                if (allow) "Always allowed" else "Always blocked") {
+            val app = name.startsWith("app:")
+            Item(if (allow) Icons.Rounded.CheckCircle else Icons.Rounded.Block, name.removePrefix("app:"),
+                if (app) (if (allow) "App opens without asking" else "App never opens")
+                else if (allow) "Always allowed" else "Always blocked") {
                 Switch(allow, { Rules.set(name, it) })
                 IconButton({ Rules.remove(name) }) { Icon(Icons.Rounded.Delete, "Delete") }
             }
@@ -429,6 +444,10 @@ fun SettingsPage(close: () -> Unit) {
     val context = LocalContext.current
     var ask by remember { mutableStateOf("") }
     fun done() { Toast.makeText(context, "Cleared", Toast.LENGTH_SHORT).show() }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) folderPath(uri)?.let { Config.folder = it }
+            ?: Toast.makeText(context, "Pick a folder from phone storage or SD card", Toast.LENGTH_LONG).show()
+    }
     Page("Settings", close) {
         item { Section("Theme") }
         item { ThemePicker(group(first = true, last = true)) }
@@ -446,7 +465,13 @@ fun SettingsPage(close: () -> Unit) {
         item { Section("Downloads") }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Setting(group(first = true), Icons.Rounded.Hub, "Connections per download", "More can be faster",
+                Erase(group(first = true), Icons.Rounded.Folder, "Download folder", Config.folder) {
+                    if (Environment.isExternalStorageManager()) pick.launch(null)
+                    else context.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:${context.packageName}")))
+                }
+                if (Config.custom) Erase(group(), Icons.Rounded.RestartAlt, "Use default folder", "Download") { Config.folder = "" }
+                Setting(group(), Icons.Rounded.Hub, "Connections per download", "More can be faster",
                     "connections", listOf(1, 4, 8, 16, 24, 32))
                 Setting(group(), Icons.Rounded.DynamicFeed, "Simultaneous downloads", "Others wait in the queue",
                     "parallel", (1..6).toList())
@@ -478,6 +503,17 @@ fun SettingsPage(close: () -> Unit) {
             else -> {}
         }
     }
+}
+
+private fun folderPath(uri: Uri): String? {
+    if (uri.authority != "com.android.externalstorage.documents") return null
+    val id = DocumentsContract.getTreeDocumentId(uri)
+    val root = when (val volume = id.substringBefore(':')) {
+        "primary" -> Environment.getExternalStorageDirectory()
+        "home" -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+        else -> File("/storage/$volume")
+    }
+    return File(root, id.substringAfter(':', "")).path
 }
 
 private fun group(first: Boolean = false, last: Boolean = false): RoundedCornerShape {

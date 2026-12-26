@@ -1,6 +1,7 @@
 package com.blazeftl.grabber
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
@@ -20,6 +21,7 @@ class Tab(val session: GeckoSession) {
     var url by mutableStateOf("")
     var title by mutableStateOf("New tab")
     var progress by mutableIntStateOf(100)
+    var loads by mutableIntStateOf(0)
     var back by mutableStateOf(false)
     var forward by mutableStateOf(false)
     var judge: Runnable? = null
@@ -31,6 +33,39 @@ class Tab(val session: GeckoSession) {
     private companion object { var count = 0 }
 }
 class Popup(val url: String, val from: String, val tab: Tab?, val done: (Boolean) -> Unit)
+
+class AppLink(private val intent: Intent, private val fallback: String?, val id: String, val name: String) {
+    fun open(c: Context) {
+        runCatching { c.startActivity(intent) }.onFailure {
+            if (fallback != null) Engine.load(fallback)
+            else Toast.makeText(c, "$name is not installed", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    companion object {
+        private val web = setOf("http", "https", "about", "data", "blob", "file", "content", "moz-extension", "resource",
+            "javascript", "view-source", "ws", "wss", "chrome", "jar")
+
+        fun handles(url: String) = ':' in url && url.substringBefore(':').lowercase() !in web
+
+        fun parse(c: Context, url: String): AppLink? = runCatching {
+            val intent = Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
+            check(intent.data?.scheme !in listOf("file", "content"))
+            val fallback = intent.getStringExtra("browser_fallback_url")?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            intent.removeExtra("browser_fallback_url")
+            intent.addCategory(Intent.CATEGORY_BROWSABLE)
+            intent.component = null
+            intent.selector = null
+            intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            val pm = c.packageManager
+            val pkg = intent.`package` ?: pm.resolveActivity(intent, 0)?.activityInfo?.packageName?.takeIf { it != "android" }
+            val label = pkg?.let { p -> runCatching { pm.getApplicationLabel(pm.getApplicationInfo(p, 0)).toString() }.getOrNull() }
+            val guess = pkg?.split('.')?.lastOrNull { it !in listOf("com", "org", "net", "android", "app", "mobile") }
+                ?: intent.scheme ?: "another"
+            AppLink(intent, fallback, "app:" + (pkg ?: intent.scheme), label ?: guess.replaceFirstChar { it.uppercase() })
+        }.getOrNull()
+    }
+}
 
 class Ask(val prompt: PromptDelegate.BasePrompt, val done: (PromptDelegate.PromptResponse) -> Unit)
 
@@ -47,6 +82,9 @@ object Engine {
     val closed = mutableStateListOf<Site>()
     private var uboError = "still loading"
     var popup by mutableStateOf<Popup?>(null)
+    var appLink by mutableStateOf<AppLink?>(null)
+    private var stayed = ""
+    private lateinit var app: Context
     var fullscreen by mutableStateOf(false)
     private var allowed = ""
     private var scripted = ""
@@ -55,6 +93,7 @@ object Engine {
 
     fun start(c: Context) {
         if (::runtime.isInitialized) return
+        app = c.applicationContext
         Rules.load(c.applicationContext)
         Store.load(c.applicationContext)
         runtime = GeckoRuntime.create(c.applicationContext)
@@ -90,6 +129,20 @@ object Engine {
         if (rule != null) return done(rule)
         if (popup != null) return done(false)
         popup = Popup(url, from, tab) { ok -> if (ok) allowed = url; popup = null; done(ok) }
+    }
+
+    private fun external(url: String, gesture: Boolean) {
+        val link = AppLink.parse(app, url) ?: return
+        when (Rules.map[link.id]) {
+            false -> {}
+            true -> main.post { link.open(app) }
+            null -> if (appLink == null && (gesture || stayed != link.id + current?.url)) appLink = link
+        }
+    }
+
+    fun stay() {
+        appLink?.let { stayed = it.id + current?.url }
+        appLink = null
     }
 
     private fun attach(t: Tab) {
@@ -188,6 +241,10 @@ object Engine {
             override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) { t.back = canGoBack }
             override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) { t.forward = canGoForward }
             override fun onLoadRequest(session: GeckoSession, request: NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? {
+                if (AppLink.handles(request.uri)) {
+                    if (t == current || t.judge != null) external(request.uri, request.hasUserGesture)
+                    return GeckoResult.deny()
+                }
                 if (t.url.startsWith("moz-extension:")) return null
                 if (t != current && t.judge != null && Rules.get(request.uri) == false) {
                     main.post { close(t) }
@@ -248,6 +305,7 @@ object Engine {
         s.progressDelegate = object : ProgressDelegate {
             override fun onProgressChange(session: GeckoSession, progress: Int) { t.progress = progress }
             override fun onPageStart(session: GeckoSession, url: String) {
+                t.loads++
                 if (t == current) {
                     runtime.webExtensionController.setTabActive(session, true)
                     session.setActive(true)

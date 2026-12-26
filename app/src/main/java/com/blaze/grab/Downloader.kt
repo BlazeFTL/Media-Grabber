@@ -51,7 +51,7 @@ class Download(val uid: Long, val name: String, val spec: JSONObject) {
         stop = next
         if (busy) return
         status = next
-        if (cancel) Downloads.clear(c, uid)
+        if (cancel) Downloads.clear(c, this)
         c.getSystemService(NotificationManager::class.java).cancel(id)
         Downloads.save()
     }
@@ -73,11 +73,15 @@ object Downloads {
 
     fun work(c: Context, uid: Long) = File(c.filesDir, "jobs/$uid")
 
-    fun part(uid: Long) = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "mg-$uid.part")
+    fun dir(job: Download) = File(job.spec.optString("dir").ifEmpty {
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).path
+    })
 
-    fun clear(c: Context, uid: Long) {
-        work(c, uid).deleteRecursively()
-        part(uid).delete()
+    fun part(job: Download) = File(dir(job), "mg-${job.uid}.part")
+
+    fun clear(c: Context, job: Download) {
+        work(c, job.uid).deleteRecursively()
+        part(job).delete()
     }
 
     fun load(c: Context) {
@@ -107,7 +111,7 @@ object Downloads {
     }
 
     fun add(c: Context, name: String, spec: JSONObject) {
-        val job = Download(System.currentTimeMillis(), name, spec)
+        val job = Download(System.currentTimeMillis(), name, spec.put("dir", Config.folder))
         job.status = "Queued"
         jobs.add(job)
         save()
@@ -244,7 +248,7 @@ class DownloadService : Service() {
                 job.percent = 100
                 job.bytes = result.getOrThrow().sumOf { it.length() }
             }
-            if (job.status == "Saved" || job.status == "Cancelled") Downloads.clear(this, job.uid)
+            if (job.status == "Saved" || job.status == "Cancelled") Downloads.clear(this, job)
             job.busy = false
             if (job.status == "Cancelled") manager.cancel(job.id) else manager.notify(job.id, note(job))
             result.getOrNull()?.let { saved ->
@@ -316,7 +320,7 @@ class DownloadService : Service() {
         File(work, "f").deleteRecursively()
         work.mkdirs()
         val state = File(work, "state")
-        val part = Downloads.part(job.uid)
+        val part = Downloads.part(job)
         part.parentFile?.mkdirs()
         if (length == null || part.length() != length || state.length() != count * 8L) {
             state.delete()
@@ -374,7 +378,7 @@ class DownloadService : Service() {
         val audio = job.spec.optString("audio")
         val webm = job.spec.optString("ext") == "webm" || url.substringBefore('?').endsWith(".webm") || url.contains("mime=video%2Fwebm")
         val extension = if (webm) "webm" else "mp4"
-        if (audio.isEmpty()) return listOf(publish(part, job.name, extension))
+        if (audio.isEmpty()) return listOf(publish(job, part, extension))
         fun range(from: Long, to: Long) = JSONObject(headers).put("Range", "bytes=$from-$to").toString()
         val info = Http.open(audio, range(0, 0))
         val total = info.getHeaderField("Content-Range")?.substringAfter('/')?.toLongOrNull() ?: error("Audio size unknown")
@@ -401,10 +405,10 @@ class DownloadService : Service() {
         if (converted.isFailure) {
             muxed.delete()
             job.spec.put("note", "Merge failed, saved separately")
-            val track = sound.copyTo(target("${job.name} audio", if (webm) "webm" else "m4a"), true)
-            return listOf(publish(part, job.name, extension), track)
+            val track = sound.copyTo(target(job, "${job.name} audio", if (webm) "webm" else "m4a"), true)
+            return listOf(publish(job, part, extension), track)
         }
-        val saved = publish(muxed, job.name, extension)
+        val saved = publish(job, muxed, extension)
         part.delete()
         return listOf(saved)
     }
@@ -496,17 +500,17 @@ class DownloadService : Service() {
         val video = track(job, job.spec.getString("url"), "v", 0L, progress)
         val audio = job.spec.optString("audio").takeIf { it.isNotEmpty() }?.let { track(job, it, "a", video.length(), progress) }
         val inputs = listOfNotNull(video, audio)
-        val muxed = Downloads.part(job.uid)
+        val muxed = Downloads.part(job)
         muxed.parentFile?.mkdirs()
         muxed.delete()
         job.status = "Converting"
         progress(0, inputs.sumOf { it.length() })
         val converted = runCatching { remux(job, inputs, muxed, progress) }
         check(job.stop == null)
-        if (converted.isSuccess) return listOf(publish(muxed, job.name, "mp4"))
+        if (converted.isSuccess) return listOf(publish(job, muxed, "mp4"))
         muxed.delete()
         return inputs.mapIndexed { i, f ->
-            f.copyTo(target(if (i == 0) job.name else "${job.name} audio", f.extension), true, 1 shl 20)
+            f.copyTo(target(job, if (i == 0) job.name else "${job.name} audio", f.extension), true, 1 shl 20)
         }
     }
 
@@ -530,8 +534,8 @@ class DownloadService : Service() {
         }.onFailure { job.spec.put("note", "Subtitle failed") }
     }
 
-    private fun target(name: String, ext: String): File {
-        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+    private fun target(job: Download, name: String, ext: String): File {
+        val dir = Downloads.dir(job)
         val clean = name.replace(Regex("[\\\\/:*?\"<>|\\n]"), "_").take(80)
         var file = File(dir, "$clean.$ext")
         var n = 1
@@ -539,8 +543,8 @@ class DownloadService : Service() {
         return file
     }
 
-    private fun publish(part: File, name: String, ext: String): File = synchronized(Downloads) {
-        val out = target(name, ext)
+    private fun publish(job: Download, part: File, ext: String): File = synchronized(Downloads) {
+        val out = target(job, job.name, ext)
         check(part.renameTo(out)) { "Save failed" }
         out
     }
@@ -559,12 +563,17 @@ class DownloadService : Service() {
                     mime.startsWith("video/") || mime.startsWith("audio/")
                 }.onEach { (i, _) -> source.selectTrack(i) }.toMap()
             }
-            val own = Build.VERSION.SDK_INT < 34 && format == MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4 &&
-                formats.any { map -> map.values.any { it.getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AV1 } }
+            val mimes = formats.flatMap { map -> map.values.map { it.getString(MediaFormat.KEY_MIME) } }
+            val own = format == MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4 && (MediaFormat.MIMETYPE_VIDEO_VP9 in mimes ||
+                Build.VERSION.SDK_INT < 34 && MediaFormat.MIMETYPE_VIDEO_AV1 in mimes)
             val media3 = if (own) Mp4Muxer.Builder(FileOutputStream(out).also { stream = it }).build() else null
             if (!own) muxer = MediaMuxer(out.path, format)
             val tracks = formats.map { map ->
-                map.mapValues { (_, f) -> media3?.addTrack(MediaFormatUtil.createFormatFromMediaFormat(f)) ?: muxer!!.addTrack(f) }
+                map.mapValues { (_, f) ->
+                    if (media3 != null && f.getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_VP9 && !f.containsKey("csd-0"))
+                        f.setByteBuffer("csd-0", ByteBuffer.wrap(byteArrayOf(1, 1, 0, 2, 1, 50, 3, 1, 8, 4, 1, 1)))
+                    media3?.addTrack(MediaFormatUtil.createFormatFromMediaFormat(f)) ?: muxer!!.addTrack(f)
+                }
             }
             muxer?.start()
             val buffer = ByteBuffer.allocateDirect(8 shl 20)
