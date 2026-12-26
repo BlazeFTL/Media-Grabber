@@ -44,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.json.JSONArray
@@ -102,13 +103,24 @@ fun Label(icon: ImageVector, text: String) {
 }
 
 @Composable
-fun MenuItem(icon: ImageVector, text: String, badge: Int = 0, enabled: Boolean = true, state: String = "", click: () -> Unit) {
-    DropdownMenuItem(text = { Text(text, style = MaterialTheme.typography.bodyLarge) }, onClick = click, enabled = enabled,
-        modifier = Modifier.height(44.dp), leadingIcon = { Icon(icon, null, Modifier.size(20.dp)) },
+fun FloatingMenu(open: Boolean, close: () -> Unit, modifier: Modifier = Modifier, offset: DpOffset = DpOffset.Zero,
+    content: @Composable ColumnScope.() -> Unit) {
+    DropdownMenu(open, close, modifier, offset = offset, shape = RoundedCornerShape(16.dp),
+        containerColor = MaterialTheme.colorScheme.surface, shadowElevation = 8.dp, content = content)
+}
+
+@Composable
+fun MenuItem(icon: ImageVector, text: String, badge: Int = 0, enabled: Boolean = true, state: String = "", danger: Boolean = false, click: () -> Unit) {
+    val color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+    DropdownMenuItem(text = { Text(text, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.bodyLarge) },
+        onClick = click, enabled = enabled, modifier = Modifier.height(48.dp),
+        leadingIcon = { Icon(icon, null, Modifier.size(24.dp)) },
+        colors = MenuDefaults.itemColors(textColor = color, leadingIconColor = color),
+        contentPadding = PaddingValues(horizontal = 16.dp),
         trailingIcon = if (badge > 0 || state.isNotEmpty()) ({
             if (badge > 0) Badge { Text("$badge") }
             else Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
-                Text(state, Modifier.padding(horizontal = 10.dp, vertical = 2.dp), style = MaterialTheme.typography.labelMedium)
+                Text(state, Modifier.padding(horizontal = 12.dp, vertical = 2.dp), style = MaterialTheme.typography.labelLarge)
             }
         }) else null)
 }

@@ -44,7 +44,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.*
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.rounded.*
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -192,31 +194,34 @@ fun Browser() {
                         UboButton(tab)
                         Box {
                             BadgeButton(if (running > 0) "$running" else "", { menu = true }) { Icon(Icons.Rounded.MoreVert, "Menu") }
-                            DropdownMenu(menu, { menu = false }, Modifier.width(232.dp), shape = RoundedCornerShape(16.dp)) {
-                                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), Arrangement.SpaceBetween) {
-                                    IconButton({ menu = false; tab.session.goBack() }, enabled = tab.back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", Modifier.size(20.dp)) }
-                                    IconButton({ menu = false; tab.session.goForward() }, enabled = tab.forward) { Icon(Icons.AutoMirrored.Rounded.ArrowForward, "Forward", Modifier.size(20.dp)) }
-                                    IconButton({ menu = false; tab.session.reload() }) { Icon(Icons.Rounded.Refresh, "Reload", Modifier.size(20.dp)) }
-                                    IconButton({ menu = false; home() }) { Icon(Icons.Rounded.Home, "Home", Modifier.size(20.dp)) }
+                            val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+                            FloatingMenu(menu, { menu = false }, Modifier.width(240.dp),
+                                DpOffset((-4).dp, maxOf(48.dp, top + 6.dp) - (top + 48.dp))) {
+                                Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    val cell = Modifier.weight(1f)
+                                    IconButton({ menu = false; tab.session.goBack() }, cell, tab.back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
+                                    IconButton({ menu = false; tab.session.goForward() }, cell, tab.forward) { Icon(Icons.AutoMirrored.Rounded.ArrowForward, "Forward") }
+                                    IconButton({ menu = false; tab.session.reload() }, cell) { Icon(Icons.Rounded.Refresh, "Reload") }
+                                    IconButton({ menu = false; home() }, cell) { Icon(Icons.Outlined.Home, "Home") }
                                 }
                                 HorizontalDivider()
                                 MenuItem(Icons.Rounded.Add, "New tab") { menu = false; snap(); Engine.newTab() }
-                                MenuItem(Icons.Rounded.History, "History") { menu = false; sheet = "history" }
-                                MenuItem(Icons.Rounded.Bookmarks, "Bookmarks") { menu = false; sheet = "bookmarks" }
-                                MenuItem(Icons.Rounded.Download, "Downloads", running) { menu = false; sheet = "downloads" }
+                                MenuItem(Icons.Outlined.Schedule, "History") { menu = false; sheet = "history" }
+                                MenuItem(Icons.Outlined.Bookmarks, "Bookmarks") { menu = false; sheet = "bookmarks" }
+                                MenuItem(Icons.Outlined.FileDownload, "Downloads", running) { menu = false; sheet = "downloads" }
                                 HorizontalDivider()
                                 val marked = Store.bookmarks.has(tab.url)
-                                MenuItem(if (marked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                MenuItem(if (marked) Icons.Rounded.Star else Icons.Outlined.StarOutline,
                                     if (marked) "Remove bookmark" else "Bookmark page", enabled = tab.url.startsWith("http")) {
                                     menu = false
                                     if (marked) Store.bookmarks.remove(tab.url) else Store.bookmarks.add(tab.url, tab.title)
                                 }
-                                MenuItem(Icons.Rounded.DesktopWindows, "Desktop site", state = if (tab.desktop) "On" else "Off") {
+                                MenuItem(Icons.Outlined.Laptop, "Desktop site", state = if (tab.desktop) "On" else "Off") {
                                     menu = false; Engine.desktop(tab, !tab.desktop)
                                 }
                                 HorizontalDivider()
-                                MenuItem(Icons.Rounded.Block, "Popup rules") { menu = false; sheet = "rules" }
-                                MenuItem(Icons.Rounded.Settings, "Settings") { menu = false; sheet = "settings" }
+                                MenuItem(Icons.Outlined.Block, "Popup rules") { menu = false; sheet = "rules" }
+                                MenuItem(Icons.Outlined.Settings, "Settings") { menu = false; sheet = "settings" }
                             }
                         }
                     }

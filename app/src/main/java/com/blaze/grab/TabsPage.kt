@@ -13,11 +13,13 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -26,12 +28,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+
+private val AddNext = ImageVector.Builder("AddNext", 24.dp, 24.dp, 24f, 24f).addPath(
+    PathParser().parsePathString("M12 3.5v9M7.5 8h9M7.5 15.5l4.5 4.5 4.5-4.5").toNodes(),
+    stroke = SolidColor(Color.Black), strokeLineWidth = 2f,
+    strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round).build()
 
 @Composable
 fun TabsPage(close: () -> Unit) {
@@ -95,70 +108,99 @@ fun TabsPage(close: () -> Unit) {
                     }
                 })
         },
-        bottomBar = {
-            Surface(Modifier.navigationBarsPadding().padding(12.dp, 8.dp), shape = RoundedCornerShape(32.dp),
-                color = Color.White, shadowElevation = 3.dp) {
-                Row(Modifier.fillMaxWidth().padding(6.dp, 8.dp)) {
-                    val cell = Modifier.weight(1f)
-                    Action(Icons.Rounded.Search, "Search", cell) { stop(); query = if (query == null) "" else null }
-                    Action(Icons.Rounded.KeyboardDoubleArrowUp, "Top", cell) { scope.launch { state.animateScrollToItem(0) } }
-                    Action(Icons.Rounded.KeyboardDoubleArrowDown, "Bottom", cell) {
-                        scope.launch { state.animateScrollToItem((state.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)) }
-                    }
-                    Action(Icons.Rounded.LibraryAdd, "Add next", cell) { Engine.newTabAfterCurrent(); close() }
-                    Action(Icons.Rounded.Add, "New tab", cell, main = true) { Engine.newTab(); close() }
-                    Box(cell) {
-                        Action(Icons.Rounded.MoreVert, "More", Modifier.fillMaxWidth()) { menu = true }
-                        DropdownMenu(menu, { menu = false }, shape = RoundedCornerShape(16.dp)) {
-                            MenuItem(Icons.Rounded.Check, "Select tabs") { menu = false; selecting = true }
-                            MenuItem(Icons.Rounded.SelectAll, "Select all") {
-                                menu = false; selecting = true; shown.forEach { if (it !in picked) picked.add(it) }
+    ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding)) {
+            LazyColumn(Modifier.fillMaxSize(), state, PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 88.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (Store.hints) item(key = "hints") {
+                    Surface(Modifier.padding(bottom = 10.dp), shape = RoundedCornerShape(16.dp), color = Color.White) {
+                        Column(Modifier.fillMaxWidth().padding(start = 16.dp, top = 4.dp, end = 8.dp, bottom = 12.dp),
+                            Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("What the buttons do", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                                TextButton({ Store.hints = false }) { Text("Hide") }
                             }
-                            MenuItem(Icons.Rounded.Restore, "Recently closed tabs") { menu = false; recent = true }
-                            MenuItem(Icons.Rounded.DeleteSweep, "Close duplicate tabs") { menu = false; stop(); closeDuplicates() }
-                            MenuItem(Icons.Rounded.TabUnselected, "Close other tabs") { menu = false; stop(); closeOthers() }
-                            MenuItem(Icons.Rounded.Delete, "Close all tabs") {
-                                menu = false; stop(); Engine.tabs.filter { !it.pinned }.forEach { Engine.close(it) }
-                            }
-                            if (!Store.hints) MenuItem(Icons.Rounded.Lightbulb, "Show hints") { menu = false; Store.hints = true }
+                            Hint(Icons.Rounded.Search, "Search tabs by title or address")
+                            Hint(Icons.Rounded.MoreVert, "Select, restore or close tabs")
+                            Hint(Icons.Rounded.ArrowUpward, "Jump to the top of the list")
+                            Hint(Icons.Rounded.ArrowDownward, "Jump to the bottom of the list")
+                            Hint(AddNext, "New tab right after the current one")
+                            Hint(Icons.Rounded.Add, "New tab at the end")
+                            Hint(Icons.Rounded.SwipeRight, "Swipe a tab right to close it")
+                            Hint(Icons.Rounded.SwipeLeft, "Swipe a tab left to pin or unpin")
+                            Hint(Icons.Rounded.TouchApp, "Long press one tab, then another, to select the range")
                         }
                     }
                 }
-            }
-        },
-    ) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding), state, PaddingValues(12.dp, 4.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (Store.hints) item(key = "hints") {
-                Surface(shape = RoundedCornerShape(28.dp), color = Color.White) {
-                    Column(Modifier.fillMaxWidth().padding(18.dp, 16.dp, 12.dp, 4.dp), Arrangement.spacedBy(10.dp)) {
-                        Hint(Icons.Rounded.SwipeRight, "Swipe right to close a tab")
-                        Hint(Icons.Rounded.SwipeLeft, "Swipe left to pin or unpin")
-                        Hint(Icons.Rounded.TouchApp, "Long press one tab, then another, to select the range")
-                        TextButton({ Store.hints = false }, Modifier.align(Alignment.End)) { Text("Got it") }
+                itemsIndexed(shown, key = { _, t -> t.id }) { i, t ->
+                    val top = if (i == 0) 16.dp else 0.dp
+                    val bottom = if (i == shown.lastIndex) 16.dp else 0.dp
+                    val shape = RoundedCornerShape(topStart = top, topEnd = top, bottomEnd = bottom, bottomStart = bottom)
+                    val swipe = rememberSwipeToDismissBoxState()
+                    LaunchedEffect(swipe.currentValue) {
+                        when (swipe.currentValue) {
+                            SwipeToDismissBoxValue.StartToEnd -> Engine.close(t)
+                            SwipeToDismissBoxValue.EndToStart -> { swipe.snapTo(SwipeToDismissBoxValue.Settled); Engine.pin(t) }
+                            else -> {}
+                        }
+                    }
+                    SwipeToDismissBox(swipe, modifier = Modifier.animateItem(), backgroundContent = {
+                        val delete = swipe.dismissDirection == SwipeToDismissBoxValue.StartToEnd
+                        if (swipe.dismissDirection != SwipeToDismissBoxValue.Settled) Box(
+                            Modifier.fillMaxSize().clip(shape)
+                                .background(if (delete) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer)
+                                .padding(horizontal = 20.dp),
+                            if (delete) Alignment.CenterStart else Alignment.CenterEnd) {
+                            Icon(if (delete) Icons.Rounded.Delete else Icons.Rounded.PushPin, null)
+                        }
+                    }) {
+                        TabCard(t, shape, selecting, t in picked, { if (selecting) toggle(t) else { Engine.select(t); close() } }, { hold(t) })
                     }
                 }
             }
-            items(shown, key = { it.id }) { t ->
-                val swipe = rememberSwipeToDismissBoxState()
-                LaunchedEffect(swipe.currentValue) {
-                    when (swipe.currentValue) {
-                        SwipeToDismissBoxValue.StartToEnd -> Engine.close(t)
-                        SwipeToDismissBoxValue.EndToStart -> { swipe.snapTo(SwipeToDismissBoxValue.Settled); Engine.pin(t) }
-                        else -> {}
+
+            BoxWithConstraints(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                val size = ((maxWidth - 72.dp) / 6).coerceAtMost(56.dp)
+                val narrow = maxWidth < 420.dp
+                val edge = if (narrow) 12.dp else 16.dp
+                val gap = if (narrow) 8.dp else 16.dp
+                Row(Modifier.fillMaxWidth().padding(edge), verticalAlignment = Alignment.CenterVertically) {
+                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHighest, shadowElevation = 4.dp) {
+                        Row {
+                            PillButton(Icons.Rounded.Search, "Search", size) { stop(); query = if (query == null) "" else null }
+                            Box {
+                                PillButton(Icons.Rounded.MoreVert, "More", size) { menu = true }
+                                FloatingMenu(menu, { menu = false }, offset = DpOffset(16.dp, (-16).dp)) {
+                                    Spacer(Modifier.height(8.dp))
+                                    MenuItem(Icons.Outlined.Check, "Select tabs") { menu = false; selecting = true }
+                                    MenuItem(Icons.Outlined.DoneAll, "Select all") {
+                                        menu = false; selecting = true; shown.forEach { if (it !in picked) picked.add(it) }
+                                    }
+                                    MenuItem(Icons.Outlined.Schedule, "Recently closed tabs") { menu = false; recent = true }
+                                    MenuItem(Icons.Outlined.Lightbulb, if (Store.hints) "Hide tutorial" else "Show tutorial") {
+                                        menu = false
+                                        Store.hints = !Store.hints
+                                        if (Store.hints) scope.launch { state.scrollToItem(0) }
+                                    }
+                                    MenuItem(Icons.Outlined.Delete, "Close duplicate tabs") { menu = false; stop(); closeDuplicates() }
+                                    MenuItem(Icons.Outlined.TabUnselected, "Close other tabs") { menu = false; stop(); closeOthers() }
+                                    MenuItem(Icons.Outlined.Delete, "Close all tabs", danger = true) {
+                                        menu = false; stop(); Engine.tabs.filter { !it.pinned }.forEach { Engine.close(it) }
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                }
+                            }
+                        }
                     }
-                }
-                SwipeToDismissBox(swipe, modifier = Modifier.animateItem(), backgroundContent = {
-                    val delete = swipe.dismissDirection == SwipeToDismissBoxValue.StartToEnd
-                    if (swipe.dismissDirection != SwipeToDismissBoxValue.Settled) Box(
-                        Modifier.fillMaxSize().clip(RoundedCornerShape(28.dp))
-                            .background(if (delete) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer)
-                            .padding(horizontal = 20.dp),
-                        if (delete) Alignment.CenterStart else Alignment.CenterEnd) {
-                        Icon(if (delete) Icons.Rounded.Delete else Icons.Rounded.PushPin, null)
+                    Spacer(Modifier.weight(1f))
+                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        SquareButton(Icons.Rounded.ArrowUpward, "Top", size) { scope.launch { state.animateScrollToItem(0) } }
+                        SquareButton(Icons.Rounded.ArrowDownward, "Bottom", size) {
+                            scope.launch { state.animateScrollToItem((state.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)) }
+                        }
+                        SquareButton(AddNext, "Add next", size) { Engine.newTabAfterCurrent(); close() }
+                        SquareButton(Icons.Rounded.Add, "New tab", size) { Engine.newTab(); close() }
                     }
-                }) {
-                    TabCard(t, selecting, t in picked, { if (selecting) toggle(t) else { Engine.select(t); close() } }, { hold(t) })
                 }
             }
         }
@@ -181,14 +223,18 @@ fun TabsPage(close: () -> Unit) {
 }
 
 @Composable
-private fun Action(icon: ImageVector, label: String, modifier: Modifier, main: Boolean = false, click: () -> Unit) {
-    Column(modifier.clip(RoundedCornerShape(20.dp)).clickable(onClick = click).padding(vertical = 4.dp),
-        Arrangement.spacedBy(2.dp), Alignment.CenterHorizontally) {
-        Box(Modifier.size(52.dp, 40.dp).clip(CircleShape)
-            .background(if (main) Themes.brush() else SolidColor(Color.Transparent)), Alignment.Center) {
-            Icon(icon, null, Modifier.size(30.dp), if (main) Color.White else MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Text(label, maxLines = 1, style = MaterialTheme.typography.labelMedium)
+private fun PillButton(icon: ImageVector, label: String, size: Dp, click: () -> Unit) {
+    Box(Modifier.size(size).clip(CircleShape).clickable(onClick = click), Alignment.Center) {
+        Icon(icon, label, Modifier.size(24.dp), MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+@Composable
+private fun SquareButton(icon: ImageVector, label: String, size: Dp, click: () -> Unit) {
+    Surface(click, Modifier.size(size), shape = RoundedCornerShape(16.dp),
+        color = lerp(MaterialTheme.colorScheme.primary, Color.White, 0.7f),
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer, shadowElevation = 4.dp) {
+        Box(contentAlignment = Alignment.Center) { Icon(icon, label, Modifier.size(24.dp)) }
     }
 }
 
@@ -201,30 +247,33 @@ private fun Hint(icon: ImageVector, text: String) {
 }
 
 @Composable
-private fun TabCard(t: Tab, selecting: Boolean, picked: Boolean, click: () -> Unit, hold: () -> Unit) {
+private fun TabCard(t: Tab, shape: RoundedCornerShape, selecting: Boolean, picked: Boolean, click: () -> Unit, hold: () -> Unit) {
     val current = t === Engine.current && !selecting
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp),
-        color = if (picked || current) MaterialTheme.colorScheme.primaryContainer else Color.White,
-        border = if (picked) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null) {
-        Row(Modifier.combinedClickable(onClick = click, onLongClick = hold).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(80.dp, 96.dp).clip(RoundedCornerShape(20.dp))
-                .background(if (current) Color.White else MaterialTheme.colorScheme.surfaceContainerHighest), Alignment.Center) {
-                val shot = t.shot
-                if (shot != null && t.url.isNotEmpty()) Image(shot.asImageBitmap(), null, Modifier.fillMaxSize(),
-                    alignment = Alignment.TopCenter, contentScale = ContentScale.Crop)
-                else SiteIcon(t.url, 48.dp)
+    Surface(Modifier.fillMaxWidth(), shape = shape,
+        color = if (picked) MaterialTheme.colorScheme.primaryContainer else Color.White,
+        border = if (picked || current) BorderStroke(4.dp, MaterialTheme.colorScheme.primary) else null) {
+        Row(Modifier.combinedClickable(onClick = click, onLongClick = hold).padding(start = 16.dp, top = 8.dp, end = 4.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Surface(Modifier.size(76.dp, 66.dp), shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                Box(contentAlignment = Alignment.Center) {
+                    val shot = t.shot
+                    if (shot != null && t.url.isNotEmpty()) Image(shot.asImageBitmap(), null, Modifier.fillMaxSize(),
+                        alignment = Alignment.TopCenter, contentScale = ContentScale.Crop)
+                    else SiteIcon(t.url, 36.dp)
+                }
             }
-            Column(Modifier.weight(1f).padding(horizontal = 14.dp), Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.weight(1f).padding(horizontal = 16.dp), Arrangement.spacedBy(2.dp)) {
                 Text(if (t.url.isEmpty()) "Home" else t.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleMedium)
+                    style = MaterialTheme.typography.bodyLarge)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (t.pinned) Icon(Icons.Rounded.PushPin, "Pinned", Modifier.size(18.dp), MaterialTheme.colorScheme.primary)
+                    if (t.pinned) Icon(Icons.Rounded.PushPin, "Pinned", Modifier.size(16.dp), MaterialTheme.colorScheme.primary)
                     Text(Uri.parse(t.url).host ?: "New tab", maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            if (selecting) Checkbox(picked, null, Modifier.padding(end = 10.dp))
-            else IconButton({ Engine.close(t) }) { Icon(Icons.Rounded.Close, "Close tab", Modifier.size(28.dp)) }
+            if (selecting) Checkbox(picked, null, Modifier.padding(end = 12.dp))
+            else IconButton({ Engine.close(t) }) { Icon(Icons.Rounded.Close, "Close tab", Modifier.size(24.dp)) }
         }
     }
 }

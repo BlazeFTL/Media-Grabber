@@ -87,7 +87,7 @@ object Store {
 
     var hints: Boolean
         get() = showHints
-        set(value) { showHints = value; prefs?.edit()?.putBoolean("hints", value)?.apply() }
+        set(value) { showHints = value; prefs?.edit()?.putBoolean("guide", value)?.apply() }
 
     var uboAsked: Boolean
         get() = asked
@@ -96,7 +96,7 @@ object Store {
     fun load(c: Context) {
         val p = c.getSharedPreferences("browser", Context.MODE_PRIVATE)
         prefs = p
-        showHints = p.getBoolean("hints", true)
+        showHints = p.getBoolean("guide", true)
         asked = p.getBoolean("uboAsked", false)
         history.load(p)
         bookmarks.load(p)
