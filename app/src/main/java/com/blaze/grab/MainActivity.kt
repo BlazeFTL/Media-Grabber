@@ -104,7 +104,9 @@ fun Browser() {
     var editing by remember { mutableStateOf(false) }
     var field by remember { mutableStateOf(TextFieldValue()) }
     var view by remember { mutableStateOf<GeckoView?>(null) }
-    val found = Detector.videos.filter { it.page == tab.url }.sortedByDescending { it.height }
+    val found = Detector.videos.filter { it.page == tab.url }.map { Detector.paired(it) }
+        .distinctBy { if (it.seconds > 0) listOf(it.height, it.res, it.seconds, it.bytes) else it.url }
+        .sortedWith(compareByDescending<Video> { it.height }.thenByDescending { it.bytes })
     fun end(value: String) = TextFieldValue(value, TextRange(value.length))
     fun home() { tab.session.loadUri("about:blank") }
     fun snap() {

@@ -24,8 +24,10 @@ import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.concurrent.thread
+import kotlin.math.abs
 
-data class Video(val url: String, val audio: String?, val page: String, val headers: String, val height: Int, val bytes: Long, val hls: Boolean, val thumb: String = "", val preview: String = "")
+data class Video(val url: String, val audio: String?, val page: String, val headers: String, val height: Int, val bytes: Long, val hls: Boolean, val thumb: String = "", val preview: String = "",
+    val res: String = "", val seconds: Int = 0, val silent: Boolean = false)
 
 object Http {
     fun open(url: String, headers: String, method: String = "GET"): HttpURLConnection {
@@ -106,7 +108,9 @@ data class Sub(val url: String, val page: String, val headers: String, val lang:
 
 object Detector {
     val videos = mutableStateListOf<Video>()
+    val sounds = mutableStateListOf<Video>()
     val subs = mutableStateListOf<Sub>()
+    private val probes = Executors.newFixedThreadPool(3)
     private val variants = ConcurrentHashMap.newKeySet<String>()
     private val pool = Executors.newFixedThreadPool(4)
     private val main = Handler(Looper.getMainLooper())
@@ -126,11 +130,65 @@ object Detector {
     }
 
     private fun put(v: Video) = main.post {
-        if (path(v.url) !in variants) {
-            videos.removeAll { path(it.url) == path(v.url) }
-            videos.add(0, v)
-            if (videos.size > 60) videos.removeAt(videos.lastIndex)
+        val key = path(v.url)
+        if (key in variants || sounds.any { path(it.url) == key }) return@post
+        val i = videos.indexOfFirst { path(it.url) == key }
+        if (i >= 0) {
+            if (videos[i].thumb.isEmpty()) videos[i] = videos[i].copy(url = v.url, page = v.page, headers = v.headers)
+            return@post
         }
+        videos.add(0, v)
+        if (videos.size > 60) videos.removeAt(videos.lastIndex)
+        probe(v)
+    }
+
+    fun probe(v: Video) {
+        if (v.hls || v.seconds > 0) return
+        probes.execute {
+            val key = path(v.url)
+            var bytes = v.bytes
+            if (bytes <= 0) bytes = runCatching {
+                val c = Http.open(v.url, JSONObject(v.headers).put("Range", "bytes=0-0").toString())
+                val length = c.getHeaderField("Content-Range")?.substringAfter('/')?.toLongOrNull() ?: c.contentLengthLong
+                c.disconnect()
+                length
+            }.getOrDefault(0L).coerceAtLeast(0L)
+            var info = v.copy(bytes = bytes)
+            var sound = false
+            runCatching {
+                MediaMetadataRetriever().use { r ->
+                    r.setDataSource(v.url, headers(v))
+                    fun number(field: Int) = r.extractMetadata(field)?.toLongOrNull() ?: 0L
+                    var w = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH).toInt()
+                    var h = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT).toInt()
+                    if (number(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) % 180L != 0L) w = h.also { h = w }
+                    val audible = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) != null
+                    sound = audible && r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == null
+                    val seconds = ((number(MediaMetadataRetriever.METADATA_KEY_DURATION) + 500) / 1000).toInt()
+                    val sized = w > 0 && h > 0
+                    info = info.copy(seconds = seconds, silent = !audible,
+                        res = if (sized) "${w}×${h}" else info.res, height = if (sized) minOf(w, h) else info.height)
+                }
+            }
+            main.post {
+                val i = videos.indexOfFirst { path(it.url) == key }
+                if (i < 0) return@post
+                if (!sound) {
+                    videos[i] = videos[i].copy(bytes = info.bytes, height = info.height, res = info.res,
+                        seconds = info.seconds, silent = info.silent)
+                    return@post
+                }
+                videos.removeAt(i)
+                sounds.add(0, info)
+                if (sounds.size > 60) sounds.removeAt(sounds.lastIndex)
+            }
+        }
+    }
+
+    fun paired(v: Video): Video {
+        if (!v.silent || v.audio != null) return v
+        val sound = sounds.firstOrNull { it.page == v.page && abs(it.seconds - v.seconds) <= 1 } ?: return v
+        return v.copy(audio = sound.url, bytes = v.bytes + sound.bytes)
     }
 
     private fun inspect(url: String, page: String, headers: String) {
@@ -149,7 +207,7 @@ object Detector {
             val bytes = if (length > 0 && sample.seconds > 0) (length * total / sample.seconds).toLong() else 0L
             val height = Regex("(\\d{3,4})x(\\d{3,4})").find(url)?.destructured?.let { (w, h) -> minOf(w.toInt(), h.toInt()) }
                 ?: Regex("(\\d{3,4})p").find(path(url))?.groupValues?.get(1)?.toInt() ?: 0
-            put(Video(url, null, page, headers, height, bytes, true))
+            put(Video(url, null, page, headers, height, bytes, true, seconds = total.toInt()))
             return
         }
         val audio = lines.filter { it.startsWith("#EXT-X-MEDIA:") && Hls.attr(it, "TYPE") == "AUDIO" && Hls.attr(it, "URI") != null }
@@ -167,7 +225,8 @@ object Detector {
         val list = entries.map { (info, link) ->
             val height = Hls.attr(info, "RESOLUTION")?.split('x')?.minOf { it.toInt() } ?: 0
             val rate = (Hls.attr(info, "AVERAGE-BANDWIDTH") ?: Hls.attr(info, "BANDWIDTH"))?.toLong() ?: 0L
-            Video(link, audio[Hls.attr(info, "AUDIO")], page, headers, height, (rate * seconds / 8).toLong(), true)
+            Video(link, audio[Hls.attr(info, "AUDIO")], page, headers, height, (rate * seconds / 8).toLong(), true,
+                res = Hls.attr(info, "RESOLUTION")?.replace('x', '×') ?: "", seconds = seconds.toInt())
         }.distinctBy { it.height to it.bytes }
         val paths = entries.map { path(it.second) } + audio.values.map { path(it) }
         variants.addAll(paths)

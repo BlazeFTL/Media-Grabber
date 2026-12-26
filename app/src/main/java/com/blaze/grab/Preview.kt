@@ -29,7 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-private fun headers(v: Video) = JSONObject(v.headers).let { json -> json.keys().asSequence().associateWith { json.getString(it) } }
+internal fun headers(v: Video) = JSONObject(v.headers).let { json -> json.keys().asSequence().associateWith { json.getString(it) } }
 
 private fun image(url: String, v: Video): Bitmap? =
     runCatching { Http.open(url, v.headers).inputStream.use { BitmapFactory.decodeStream(it) } }.getOrNull()

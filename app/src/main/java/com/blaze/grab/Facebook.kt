@@ -62,16 +62,20 @@ object Facebook {
                 }
                 val audio = reps.filter { it.get("mimeType").startsWith("audio") }.maxByOrNull { it.get("bandwidth").toLongOrNull() ?: 0L }
                 val preview = direct.firstOrNull() ?: ""
-                var list = reps.filter { it.get("mimeType").startsWith("video") && (Build.VERSION.SDK_INT >= 34 || !it.get("codecs").startsWith("av01")) }
+                val dash = reps.filter { it.get("mimeType").startsWith("video") && (Build.VERSION.SDK_INT >= 34 || !it.get("codecs").startsWith("av01")) }
                     .map {
                         val height = minOf(it.get("width").toIntOrNull() ?: 0, it.get("height").toIntOrNull() ?: 0)
                         Video(it.url, audio?.url, page, plain, height, it.bytes + (audio?.bytes ?: 0L), false, thumb, preview)
                     }.sortedByDescending { it.bytes }.distinctBy { it.height }
-                if (list.isEmpty()) list = direct.map { Video(it, null, page, plain, 0, 0L, false, thumb, preview) }
+                val list = dash + direct.distinctBy { it.substringBefore('?') }
+                    .map { Video(it, null, page, plain, 0, 0L, false, thumb, preview) }
                 if (list.isNotEmpty()) main.post {
-                    done.add(page)
-                    Detector.videos.removeAll { it.page == page }
+                    if (list.size > 1) {
+                        done.add(page)
+                        Detector.videos.removeAll { it.page == page }
+                    }
                     Detector.videos.addAll(0, list)
+                    list.forEach { Detector.probe(it) }
                 }
             }.onFailure { Log.e("GrabFacebook", "extract failed", it) }
             busy.remove(page)

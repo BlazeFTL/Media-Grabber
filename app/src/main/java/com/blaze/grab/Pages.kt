@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
 import android.os.SystemClock
+import android.text.format.DateUtils
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.compose.animation.core.animateDpAsState
@@ -114,20 +115,32 @@ fun DownloadSheet(title: String, videos: List<Video>, subs: List<Sub>, close: ()
     var pick by remember { mutableStateOf("") }
     val chosen = remember { mutableStateListOf<String>() }
     val video = videos.firstOrNull { it.url == pick } ?: videos.firstOrNull() ?: return
-    fun size(v: Video) = if (v.bytes > 0) "≈ " + Formatter.formatShortFileSize(context, v.bytes) else "Size unknown"
+    fun size(v: Video) = if (v.bytes > 0) (if (v.hls) "≈ " else "") + Formatter.formatShortFileSize(context, v.bytes) else "Size unknown"
+    fun webm(v: Video) = v.url.substringBefore('?').endsWith(".webm") || v.url.contains("mime=video%2Fwebm")
     fun quality(v: Video) = if (v.height > 0) "${v.height}p" else "Original"
     ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.padding(16.dp, 0.dp, 16.dp, 16.dp), Arrangement.spacedBy(10.dp)) {
             Text("Download", style = MaterialTheme.typography.titleLarge)
             OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("File name") },
                 leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, null) },
-                suffix = { Text(if (video.url.substringBefore('?').endsWith(".webm") || video.url.contains("mime=video%2Fwebm")) ".webm" else ".mp4") },
+                suffix = { Text(if (webm(video)) ".webm" else ".mp4") },
                 singleLine = true, shape = RoundedCornerShape(16.dp))
             Column(Modifier.weight(1f, false).verticalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
-                videos.forEach { v ->
+                videos.forEachIndexed { i, v ->
                     val on = v.url == video.url
-                    Item(Icons.Rounded.HighQuality, quality(v) + "  •  " + size(v),
-                        (if (v.hls) "HLS" else "File") + " · " + Uri.parse(v.url).host, on, { pick = v.url }, lead = { Thumb(v) }) { RadioButton(on, null) }
+                    val best = if (i == 0 && videos.size > 1) "  •  Best" else ""
+                    val tags = listOfNotNull(size(v), if (v.hls) "HLS" else if (webm(v)) "WEBM" else "MP4",
+                        if (v.seconds > 0) DateUtils.formatElapsedTime(v.seconds.toLong()) else null)
+                    Item(Icons.Rounded.HighQuality, v.res.ifEmpty { quality(v) } + best, "", on, { pick = v.url },
+                        lead = { Thumb(v) }, below = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                tags.forEach { tag ->
+                                    Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                                        Text(tag, Modifier.padding(8.dp, 3.dp), maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }) { RadioButton(on, null) }
                 }
                 if (subs.isNotEmpty()) Text("Subtitles (${subs.size})", style = MaterialTheme.typography.titleSmall)
                 subs.forEach { s ->
@@ -163,7 +176,7 @@ fun Item(icon: ImageVector, title: String, sub: String, selected: Boolean = fals
             Column(Modifier.weight(1f).padding(horizontal = 12.dp), Arrangement.spacedBy(4.dp)) {
                 Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                 below()
-                Text(sub, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                if (sub.isNotEmpty()) Text(sub, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
             }
             end()
         }

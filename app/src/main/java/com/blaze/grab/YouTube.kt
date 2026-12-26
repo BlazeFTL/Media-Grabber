@@ -64,7 +64,8 @@ object YouTube {
                     it.isUrl && it.format == format && (it.audioTrackType == null || it.audioTrackType == AudioTrackType.ORIGINAL)
                 }.maxByOrNull { it.averageBitrate }
                 fun video(v: VideoStream, audio: AudioStream?) = Video(v.content, audio?.content, page, headers, height(v),
-                    length(v.itagItem?.contentLength) + length(audio?.itagItem?.contentLength), false, thumb, preview)
+                    length(v.itagItem?.contentLength) + length(audio?.itagItem?.contentLength), false, thumb, preview,
+                    if (v.width > 0) "${v.width}×${v.height}" else "", info.duration.toInt())
                 fun split(format: MediaFormat, audio: AudioStream?, codec: (String) -> Boolean) =
                     if (audio == null) emptyList() else info.videoOnlyStreams
                         .filter { usable(it) && it.format == format && codec(it.codec ?: "") }
