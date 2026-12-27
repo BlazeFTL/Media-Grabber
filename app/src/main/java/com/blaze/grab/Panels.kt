@@ -1,12 +1,17 @@
 package com.blazeftl.grabber
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.BitmapFactory
+import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -16,8 +21,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
 import org.mozilla.geckoview.GeckoSession.PromptDelegate.*
 import org.mozilla.geckoview.GeckoView
 
@@ -105,3 +112,35 @@ fun PagePrompt() {
         })
 }
 
+@Composable
+fun LinkDialog() {
+    val link = Engine.link ?: return
+    val context = LocalContext.current
+    fun copy(value: String) {
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Link", value))
+        if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+    }
+    @Composable
+    fun Entry(label: String, click: () -> Unit) {
+        Text(label, Modifier.fillMaxWidth().clickable { Engine.link = null; click() }.padding(horizontal = 24.dp, vertical = 16.dp),
+            style = MaterialTheme.typography.bodyLarge)
+    }
+    Dialog({ Engine.link = null }) {
+        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
+                Text(link.url, Modifier.padding(horizontal = 24.dp, vertical = 16.dp), maxLines = 4,
+                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                if (link.url.startsWith("http")) Entry("Open link in new tab") {
+                    Engine.openInNewTab(link.url)
+                    Toast.makeText(context, "Opened in new tab", Toast.LENGTH_SHORT).show()
+                }
+                Entry("Copy link") { copy(link.url) }
+                if (link.text.isNotEmpty()) Entry("Copy link text") { copy(link.text) }
+                Entry("Share link") {
+                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link.url)
+                    runCatching { context.startActivity(Intent.createChooser(send, null)) }
+                }
+            }
+        }
+    }
+}

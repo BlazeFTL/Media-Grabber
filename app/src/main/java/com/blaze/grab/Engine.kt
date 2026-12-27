@@ -67,6 +67,8 @@ class AppLink(private val intent: Intent, private val fallback: String?, val id:
     }
 }
 
+class LinkMenu(val url: String, val text: String)
+
 class Ask(val prompt: PromptDelegate.BasePrompt, val done: (PromptDelegate.PromptResponse) -> Unit)
 
 object Engine {
@@ -83,6 +85,8 @@ object Engine {
     private var uboError = "still loading"
     var popup by mutableStateOf<Popup?>(null)
     var appLink by mutableStateOf<AppLink?>(null)
+    var link by mutableStateOf<LinkMenu?>(null)
+    private val blocking get() = Config["popups"] == 1
     private var stayed = ""
     private lateinit var app: Context
     var fullscreen by mutableStateOf(false)
@@ -154,7 +158,7 @@ object Engine {
                 return GeckoResult.allow()
             }
             override fun onUpdateTab(extension: WebExtension, session: GeckoSession, details: WebExtension.UpdateTabDetails): GeckoResult<AllowOrDeny> {
-                if (t != current && details.url?.contains("document-blocked.html") == true) {
+                if (t.hidden && details.url?.contains("document-blocked.html") == true) {
                     main.post { close(t) }
                     return GeckoResult.deny()
                 }
@@ -250,7 +254,7 @@ object Engine {
                     main.post { close(t) }
                     return GeckoResult.deny()
                 }
-                if (request.target == NavigationDelegate.TARGET_WINDOW_NEW) return null
+                if (request.target == NavigationDelegate.TARGET_WINDOW_NEW || !blocking) return null
                 val hijack = t == current && !request.hasUserGesture && !request.isDirectNavigation && !request.isRedirect &&
                     t.url.isNotEmpty() && host(request.uri) != host(t.url)
                 val rule = Rules.get(request.uri)
@@ -269,9 +273,9 @@ object Engine {
                 val extension = t.url.startsWith("moz-extension:")
                 val same = host(uri) == host(t.url)
                 val rule = Rules.get(uri)
-                if (rule == false && !same && !extension) return null
+                if (blocking && rule == false && !same && !extension) return null
                 val child = newTab(open = false, front = false)
-                if (extension || rule == true || (uri != scripted && same)) select(child)
+                if (!blocking || extension || rule == true || (uri != scripted && same)) select(child)
                 else watch(child, t.url) { select(child) }
                 return GeckoResult.fromValue(child.session)
             }
@@ -301,6 +305,10 @@ object Engine {
             }
             override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) { fullscreen = fullScreen }
             override fun onCloseRequest(session: GeckoSession) { close(t) }
+            override fun onContextMenu(session: GeckoSession, screenX: Int, screenY: Int, element: ContentDelegate.ContextElement) {
+                val url = element.linkUri?.takeIf { it.isNotEmpty() } ?: return
+                if (t == current) link = LinkMenu(url, element.textContent?.trim().orEmpty())
+            }
         }
         s.progressDelegate = object : ProgressDelegate {
             override fun onProgressChange(session: GeckoSession, progress: Int) { t.progress = progress }
@@ -371,6 +379,12 @@ object Engine {
     fun newTabAfterCurrent() {
         val at = maxOf(tabs.indexOf(current) + 1, tabs.count { it.pinned })
         newTab(at = at)
+    }
+
+    fun openInNewTab(url: String) {
+        val t = newTab(front = false, at = maxOf(tabs.indexOf(current) + 1, tabs.count { it.pinned }))
+        t.url = url
+        t.session.loadUri(url)
     }
 
     fun desktop(t: Tab, on: Boolean) {

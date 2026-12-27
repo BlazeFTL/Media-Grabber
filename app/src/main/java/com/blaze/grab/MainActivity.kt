@@ -220,7 +220,7 @@ fun Browser() {
                                     menu = false; Engine.desktop(tab, !tab.desktop)
                                 }
                                 HorizontalDivider()
-                                MenuItem(Icons.Outlined.Block, "Popup rules") { menu = false; sheet = "rules" }
+                                if (Config["popups"] == 1) MenuItem(Icons.Outlined.Block, "Popup rules") { menu = false; sheet = "rules" }
                                 MenuItem(Icons.Outlined.Settings, "Settings") { menu = false; sheet = "settings" }
                             }
                         }
@@ -307,5 +307,6 @@ fun Browser() {
     PagePrompt()
     PopupDialog()
     AppLinkDialog()
+    LinkDialog()
     UboPanel()
 }

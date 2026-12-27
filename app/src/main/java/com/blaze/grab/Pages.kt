@@ -51,7 +51,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 object Config {
-    private val values = mutableStateMapOf("connections" to 8, "parallel" to 3, "limit" to 0, "retries" to 3, "sort" to 0, "min" to 0, "theme" to 0, "check" to 7)
+    private val values = mutableStateMapOf("connections" to 8, "parallel" to 3, "limit" to 0, "retries" to 3, "sort" to 0, "min" to 0, "theme" to 0, "check" to 7, "popups" to 1)
     private var prefs: SharedPreferences? = null
     private var busy = 0
     private var window = 0L
@@ -463,6 +463,8 @@ fun SettingsPage(close: () -> Unit) {
     Page("Settings", close) {
         item { Section("Theme") }
         item { ThemePicker(group(first = true, last = true)) }
+        item { Section("Browsing") }
+        item { Toggle(group(first = true, last = true), Icons.Rounded.Block, "Popup blocker", "Block popups and redirects", "popups") }
         item { Section("App updates") }
         item {
             val release = Updater.release
@@ -576,6 +578,16 @@ private fun Setting(shape: RoundedCornerShape, icon: ImageVector, title: String,
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun Toggle(shape: RoundedCornerShape, icon: ImageVector, title: String, sub: String, name: String) {
+    Surface(Modifier.fillMaxWidth(), shape = shape, color = Color.White) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { Heading(icon, title, sub) }
+            Switch(Config[name] == 1, { Config.set(name, if (it) 1 else 0) })
         }
     }
 }
