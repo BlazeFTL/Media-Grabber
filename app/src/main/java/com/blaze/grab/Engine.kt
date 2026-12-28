@@ -287,6 +287,8 @@ object Engine {
             override fun onButtonPrompt(session: GeckoSession, prompt: PromptDelegate.ButtonPrompt) = ask(t, prompt)
             override fun onTextPrompt(session: GeckoSession, prompt: PromptDelegate.TextPrompt) = ask(t, prompt)
             override fun onChoicePrompt(session: GeckoSession, prompt: PromptDelegate.ChoicePrompt) = ask(t, prompt)
+            override fun onFilePrompt(session: GeckoSession, prompt: PromptDelegate.FilePrompt) =
+                if (t == current) Transfer.pick(prompt) else GeckoResult.fromValue(prompt.dismiss())
             override fun onPopupPrompt(session: GeckoSession, prompt: PromptDelegate.PopupPrompt): GeckoResult<PromptDelegate.PromptResponse>? {
                 scripted = prompt.targetUri ?: ""
                 return GeckoResult.fromValue(prompt.confirm(AllowOrDeny.ALLOW))
@@ -307,6 +309,9 @@ object Engine {
             }
             override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) { fullscreen = fullScreen }
             override fun onCloseRequest(session: GeckoSession) { close(t) }
+            override fun onExternalResponse(session: GeckoSession, response: org.mozilla.geckoview.WebResponse) {
+                if (t.url.startsWith("moz-extension:")) Transfer.save(response) else response.body?.close()
+            }
             override fun onContextMenu(session: GeckoSession, screenX: Int, screenY: Int, element: ContentDelegate.ContextElement) {
                 val url = element.linkUri?.takeIf { it.isNotEmpty() } ?: return
                 if (t == current) link = LinkMenu(url, element.textContent?.trim().orEmpty())

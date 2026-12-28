@@ -63,6 +63,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import org.mozilla.geckoview.GeckoView
 
 class MainActivity : ComponentActivity() {
+    private val picker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { Transfer.picked(this, it.data) }
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { askFiles() }
 
     private fun askFiles() {
@@ -74,6 +75,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        Transfer.app = applicationContext
+        Transfer.launch = { picker.launch(it) }
         Engine.start(this)
         Config.load(this)
         Downloads.load(this)
