@@ -90,6 +90,8 @@ object Engine {
     private var stayed = ""
     private lateinit var app: Context
     var fullscreen by mutableStateOf(false)
+    var opened by mutableIntStateOf(0)
+        private set
     private var allowed = ""
     private var scripted = ""
     private var uboExt: WebExtension? = null
@@ -420,6 +422,20 @@ object Engine {
         val url = uboUrl ?: return Toast.makeText(c, "uBlock: $uboError", Toast.LENGTH_LONG).show()
         newTab()
         load(url + page)
+    }
+
+    fun open(url: String) {
+        closePanel()
+        asking?.let { it.done(it.prompt.dismiss()) }
+        popup?.let { it.done(false) }
+        stay()
+        link = null
+        if (fullscreen) current?.session?.exitFullScreen()
+        fullscreen = false
+        Updater.popup = false
+        newTab()
+        load(url)
+        opened++
     }
 
     fun load(input: String) {

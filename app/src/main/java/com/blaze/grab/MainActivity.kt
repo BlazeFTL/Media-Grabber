@@ -79,14 +79,15 @@ class MainActivity : ComponentActivity() {
         Downloads.load(this)
         Updater.start(this)
         if (Engine.tabs.isEmpty()) { Engine.restore(); Engine.newTab(); intent?.dataString?.let { Engine.load(it) } }
+        else if (state == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) intent.dataString?.let { Engine.open(it) }
         if (state == null) {
             if (Build.VERSION.SDK_INT >= 33) notifications.launch("android.permission.POST_NOTIFICATIONS") else askFiles()
         }
-        setContent { MaterialTheme(colorScheme = Themes.scheme()) { Browser() } }
+        setContent { MaterialTheme(colorScheme = Themes.scheme()) { key(Engine.opened) { Browser() } } }
     }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent.dataString?.let { Engine.newTab(); Engine.load(it) }
+        intent.dataString?.let { Engine.open(it) }
     }
 }
 
