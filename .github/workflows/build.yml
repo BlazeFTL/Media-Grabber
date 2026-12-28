@@ -15,6 +15,11 @@ on:
         description: Reduce APK size (R8, resources, images)
         type: boolean
         default: true
+      newpipe:
+        description: NewPipeExtractor
+        type: choice
+        options: [pinned, stable, nightly]
+        default: pinned
 permissions:
   contents: write
 jobs:
@@ -40,13 +45,25 @@ jobs:
             echo "::error::v$V is already released. Tick 'Bump version'."
             exit 1
           fi
+      - name: NewPipeExtractor version
+        if: inputs.newpipe == 'stable' || inputs.newpipe == 'nightly'
+        run: |
+          if [ "${{ inputs.newpipe }}" = "nightly" ]; then
+            N=$(curl -fsS https://central.sonatype.com/repository/maven-snapshots/net/newpipe/extractor/maven-metadata.xml \
+              | grep -oP '(?<=<version>)[0-9a-f]+-SNAPSHOT' | tail -n1)
+          else
+            N=$(curl -fsS https://jitpack.io/api/builds/com.github.TeamNewPipe/NewPipeExtractor \
+              | jq -r '.[][] | to_entries[] | select(.value == "ok") | .key' | grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n1)
+          fi
+          test -n "$N"
+          echo "NEWPIPE=$N" >> "$GITHUB_ENV"
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v5
         with:
-          gradle-version: "8.11.1"
+          gradle-version: "8.14.3"
       - name: Bundle uBlock Origin
         env:
           GH_TOKEN: ${{ github.token }}

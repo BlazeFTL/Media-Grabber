@@ -78,6 +78,7 @@ class MainActivity : ComponentActivity() {
         Config.load(this)
         Downloads.load(this)
         Updater.start(this)
+        NewPipeCheck.start(this)
         if (Engine.tabs.isEmpty()) { Engine.restore(); Engine.newTab(); intent?.dataString?.let { Engine.load(it) } }
         else if (state == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) intent.dataString?.let { Engine.open(it) }
         if (state == null) {

@@ -1,10 +1,11 @@
 plugins {
     id("com.android.application") version "8.10.1"
-    id("org.jetbrains.kotlin.android") version "2.1.21"
-    id("org.jetbrains.kotlin.plugin.compose") version "2.1.21"
+    id("org.jetbrains.kotlin.android") version "2.5.0"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.5.0"
 }
 val appVersion = rootProject.file("version.txt").readText().trim()
 val shrink = System.getenv("SHRINK") != "false"
+val newpipe = System.getenv("NEWPIPE")?.takeIf { it.isNotEmpty() } ?: "v0.27.2"
 android {
     namespace = "com.blazeftl.grabber"
     compileSdk = 36
@@ -14,6 +15,7 @@ android {
         targetSdk = 35
         versionCode = appVersion.split(".").fold(0) { code, part -> code * 10 + part.toInt() }
         versionName = appVersion
+        buildConfigField("String", "NEWPIPE", "\"$newpipe\"")
         ndk { abiFilters += "arm64-v8a" }
         if (shrink) resourceConfigurations += "en"
     }
@@ -29,8 +31,7 @@ android {
     } }
     dependenciesInfo { includeInApk = false; includeInBundle = false }
     compileOptions { isCoreLibraryDesugaringEnabled = true; sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
-    kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     lint { checkReleaseBuilds = false }
     packaging {
         jniLibs { useLegacyPackaging = true }
@@ -38,8 +39,11 @@ android {
     }
     androidResources { ignoreAssetsPattern = "!.svn:!.git:.*:!CVS:!thumbs.db:!picasa.ini:!*~" }
 }
+kotlin {
+    compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
+}
 dependencies {
-    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
+    implementation(if (newpipe.endsWith("-SNAPSHOT")) "net.newpipe:extractor:$newpipe" else "com.github.TeamNewPipe:NewPipeExtractor:$newpipe")
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
     implementation("androidx.media3:media3-muxer:1.8.0")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")

@@ -44,20 +44,24 @@ object YtDlp {
         ready = true
     }
 
-    private fun refresh(c: Context): Boolean {
+    fun installed(c: Context) = prefs(c).getString("version", "").orEmpty()
+
+    private fun refresh(c: Context): String {
         show("Updating yt-dlp…")
-        val done = runCatching { YoutubeDL.getInstance().updateYoutubeDL(c, YoutubeDL.UpdateChannel.STABLE) }
-            .onFailure { Log.e("GrabYtDlp", "update failed", it) }.isSuccess
-        prefs(c).edit().putLong("checked", System.currentTimeMillis() - if (done) 0L else 6 * DAY).apply()
-        return done
+        val done = runCatching { PyPi.install(c, Config["ytchannel"] == 1, installed(c)) }
+            .onFailure { Log.e("GrabYtDlp", "update failed", it) }
+        val edit = prefs(c).edit()
+            .putLong("checked", System.currentTimeMillis() - if (done.isSuccess) 0L else (Config["check"] - 1) * DAY)
+        done.getOrNull()?.let { edit.putString("version", it) }
+        edit.apply()
+        return done.fold({ "Up to date · $it" }, { "Update failed: ${it.message?.take(120)}" })
     }
 
     fun update(c: Context) {
         val app = c.applicationContext
         status = "Updating yt-dlp…"
         queue.execute {
-            val done = runCatching { start(app); refresh(app) }.getOrDefault(false)
-            show(if (done) "Up to date" else "Update failed")
+            show(runCatching { start(app); refresh(app) }.getOrElse { "Update failed: ${it.message?.take(120)}" })
         }
     }
 
@@ -84,7 +88,7 @@ object YtDlp {
                 loading.remove(page)
                 status = ""
             }
-            if (ready && age(app) > 7 * DAY) { refresh(app); show("") }
+            if (ready && age(app) > Config["check"] * DAY) { refresh(app); show("") }
         }
     }
 

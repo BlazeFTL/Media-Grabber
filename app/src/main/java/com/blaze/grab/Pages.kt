@@ -51,7 +51,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 object Config {
-    private val values = mutableStateMapOf("connections" to 8, "parallel" to 3, "limit" to 0, "retries" to 3, "sort" to 0, "min" to 0, "theme" to 0, "check" to 7, "popups" to 1)
+    private val values = mutableStateMapOf("connections" to 8, "parallel" to 3, "limit" to 0, "retries" to 3, "sort" to 0, "min" to 0, "theme" to 0, "check" to 7, "popups" to 1, "ytchannel" to 0, "npchannel" to 0)
     private var prefs: SharedPreferences? = null
     private var busy = 0
     private var window = 0L
@@ -469,11 +469,22 @@ fun SettingsPage(close: () -> Unit) {
         item {
             val release = Updater.release
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Setting(group(first = true), Icons.Rounded.Schedule, "Check for updates", "From GitHub releases",
+                Setting(group(first = true), Icons.Rounded.Schedule, "Check for updates", "App, yt-dlp, NewPipeExtractor",
                     "check", listOf(7, 15, 30)) { if (it == 7) "Weekly" else if (it == 15) "15 Days" else "Monthly" }
-                Erase(group(last = release == null), Icons.Rounded.Refresh, "Check now",
+                Erase(group(), Icons.Rounded.Refresh, "Check now",
                     Updater.status.ifEmpty { "Installed ${Updater.current}" }) { Updater.check(true) }
-                if (release != null) UpdateRow(group(last = true), release)
+                if (release != null) UpdateRow(group(), release)
+                Setting(group(), Icons.Rounded.Tune, "yt-dlp channel", "From PyPI",
+                    "ytchannel", listOf(0, 1)) { if (it == 0) "Stable" else "Nightly" }
+                Erase(group(), Icons.Rounded.SystemUpdate, "Update yt-dlp",
+                    YtDlp.status.ifEmpty { YtDlp.installed(context).let { if (it.isEmpty()) "Bundled version" else "Installed $it" } }) {
+                    YtDlp.update(context)
+                }
+                Setting(group(), Icons.Rounded.Tune, "NewPipeExtractor channel", "From Maven",
+                    "npchannel", listOf(0, 1)) { if (it == 0) "Stable" else "Nightly" }
+                Erase(group(last = true), Icons.Rounded.Extension, "Check NewPipeExtractor", NewPipeCheck.text()) {
+                    NewPipeCheck.check(context)
+                }
             }
         }
         item { Section("Downloads") }
@@ -494,11 +505,6 @@ fun SettingsPage(close: () -> Unit) {
                 Setting(group(last = true), Icons.Rounded.Replay, "Retries", "For each failed part",
                     "retries", listOf(0, 1, 3, 5, 10))
             }
-        }
-        item { Section("yt-dlp") }
-        item {
-            Erase(group(first = true, last = true), Icons.Rounded.SystemUpdate, "Update yt-dlp",
-                YtDlp.status.ifEmpty { "Checked weekly" }) { YtDlp.update(context) }
         }
         item { Section("Browsing data") }
         item {
