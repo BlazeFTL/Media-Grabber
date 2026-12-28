@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import java.io.File
@@ -465,28 +466,8 @@ fun SettingsPage(close: () -> Unit) {
         item { ThemePicker(group(first = true, last = true)) }
         item { Section("Browsing") }
         item { Toggle(group(first = true, last = true), Icons.Rounded.Block, "Popup blocker", "Block popups and redirects", "popups") }
-        item { Section("App updates") }
-        item {
-            val release = Updater.release
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Setting(group(first = true), Icons.Rounded.Schedule, "Check for updates", "App, yt-dlp, NewPipeExtractor",
-                    "check", listOf(7, 15, 30)) { if (it == 7) "Weekly" else if (it == 15) "15 Days" else "Monthly" }
-                Erase(group(), Icons.Rounded.Refresh, "Check now",
-                    Updater.status.ifEmpty { "Installed ${Updater.current}" }) { Updater.check(true) }
-                if (release != null) UpdateRow(group(), release)
-                Setting(group(), Icons.Rounded.Tune, "yt-dlp channel", "From PyPI",
-                    "ytchannel", listOf(0, 1)) { if (it == 0) "Stable" else "Nightly" }
-                Erase(group(), Icons.Rounded.SystemUpdate, "Update yt-dlp",
-                    YtDlp.status.ifEmpty { YtDlp.installed(context).let { if (it.isEmpty()) "Bundled version" else "Installed $it" } }) {
-                    YtDlp.update(context)
-                }
-                Setting(group(), Icons.Rounded.Tune, "NewPipeExtractor channel", "From Maven",
-                    "npchannel", listOf(0, 1)) { if (it == 0) "Stable" else "Nightly" }
-                Erase(group(last = true), Icons.Rounded.Extension, "Check NewPipeExtractor", NewPipeCheck.text()) {
-                    NewPipeCheck.check(context)
-                }
-            }
-        }
+        item { Section("Updates") }
+        item { Updates() }
         item { Section("Downloads") }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -564,23 +545,31 @@ private fun Heading(icon: ImageVector, title: String, sub: String) {
 @Composable
 private fun Setting(shape: RoundedCornerShape, icon: ImageVector, title: String, sub: String, name: String,
                     options: List<Int>, label: (Int) -> String = { "$it" }) {
-    val value = Config[name]
     Surface(Modifier.fillMaxWidth(), shape = shape, color = Color.White) {
         Column(Modifier.padding(14.dp), Arrangement.spacedBy(12.dp)) {
             Heading(icon, title, sub)
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                (options + value).distinct().sorted().forEach { option ->
-                    key(option) {
-                        val on = option == value
-                        val corner by animateDpAsState(if (on) 22.dp else 10.dp, label = "corner")
-                        Surface({ Config.set(name, option) }, Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(corner))
-                            .then(if (on) Modifier.background(Themes.brush()) else Modifier), shape = RoundedCornerShape(corner),
-                            color = if (on) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHighest,
-                            contentColor = if (on) Color.White else MaterialTheme.colorScheme.onSurface) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(label(option), maxLines = 1, style = MaterialTheme.typography.labelLarge)
-                            }
-                        }
+            Chips(name, options, label)
+        }
+    }
+}
+
+@Composable
+private fun Chips(name: String, options: List<Int>, label: (Int) -> String, quiet: Boolean = false) {
+    val value = Config[name]
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        (options + value).distinct().sorted().forEach { option ->
+            key(option) {
+                val on = option == value
+                val corner by animateDpAsState(if (on) 22.dp else 10.dp, label = "corner")
+                Surface({ Config.set(name, option) }, Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(corner))
+                    .then(if (on && !quiet) Modifier.background(Themes.brush()) else Modifier), shape = RoundedCornerShape(corner),
+                    color = if (!on) MaterialTheme.colorScheme.surfaceContainerHighest
+                        else if (quiet) Color.White else Color.Transparent,
+                    border = if (on && quiet) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+                    contentColor = if (!on) MaterialTheme.colorScheme.onSurface
+                        else if (quiet) MaterialTheme.colorScheme.primary else Color.White) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(label(option), maxLines = 1, style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
@@ -624,16 +613,53 @@ private fun ThemePicker(shape: RoundedCornerShape) {
 }
 
 @Composable
-private fun UpdateRow(shape: RoundedCornerShape, release: Updater.Release) {
+private fun Updates() {
     val context = LocalContext.current
-    Surface(Modifier.fillMaxWidth(), shape = shape, color = Color.White) {
-        Column(Modifier.padding(14.dp), Arrangement.spacedBy(10.dp)) {
-            Heading(Icons.Rounded.NewReleases, "Version ${release.version} available", "Installed ${Updater.current}")
+    val release = Updater.release
+    val app = Updater.status
+    val ytdlp = YtDlp.status
+    val newpipe = NewPipeCheck.text()
+    val channel: (Int) -> String = { if (it == 0) "Stable" else "Nightly" }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        UpdateCard(Icons.Rounded.SystemUpdate, "Media Grabber app",
+            if (release != null) "Version ${release.version} available · installed ${Updater.current}"
+            else "Installed ${Updater.current}" + if (app.isEmpty()) "" else " · $app",
+            if (release != null) "Update app" else "Check for app update",
+            app == "Checking…" || Updater.percent >= 0,
+            { if (release != null) Updater.install(context) else Updater.check(true) }) {
+            if (release != null && app.isNotEmpty()) Text(app, style = MaterialTheme.typography.bodySmall)
             if (Updater.percent >= 0) LinearProgressIndicator(progress = { Updater.percent / 100f }, modifier = Modifier.fillMaxWidth())
-            Row(Modifier.fillMaxWidth(), Arrangement.End, Alignment.CenterVertically) {
-                IgnoreButton()
-                AccentButton({ Updater.install(context) }, enabled = Updater.percent < 0) { Text("Update") }
+            if (release != null) IgnoreButton()
+        }
+        UpdateCard(Icons.Rounded.Download, "yt-dlp",
+            ytdlp.ifEmpty { YtDlp.installed(context).let { if (it.isEmpty()) "Bundled version" else "Installed $it" } },
+            "Update yt-dlp", ytdlp.startsWith("Updating") || ytdlp.startsWith("Starting"),
+            { YtDlp.update(context) }) {
+            Text("Video engine for most sites. Version type:", style = MaterialTheme.typography.bodySmall)
+            Chips("ytchannel", listOf(0, 1), channel, quiet = true)
+        }
+        UpdateCard(Icons.Rounded.Extension, "NewPipeExtractor", newpipe,
+            "Check NewPipeExtractor", newpipe == "Checking…", { NewPipeCheck.check(context) }) {
+            Text("YouTube engine. New versions arrive with app updates. Version type:", style = MaterialTheme.typography.bodySmall)
+            Chips("npchannel", listOf(0, 1), channel, quiet = true)
+        }
+        Surface(Modifier.fillMaxWidth(), shape = group(first = true, last = true), color = Color.White) {
+            Column(Modifier.padding(14.dp), Arrangement.spacedBy(12.dp)) {
+                Heading(Icons.Rounded.Schedule, "Automatic checks", "For all three. yt-dlp also installs by itself.")
+                Chips("check", listOf(7, 15, 30), { if (it == 7) "Weekly" else if (it == 15) "15 days" else "Monthly" }, quiet = true)
             }
+        }
+    }
+}
+
+@Composable
+private fun UpdateCard(icon: ImageVector, name: String, state: String, button: String, busy: Boolean,
+                       click: () -> Unit, extra: @Composable ColumnScope.() -> Unit) {
+    Surface(Modifier.fillMaxWidth(), shape = group(first = true, last = true), color = Color.White) {
+        Column(Modifier.padding(14.dp), Arrangement.spacedBy(12.dp)) {
+            Heading(icon, name, state)
+            extra()
+            AccentButton(click, Modifier.fillMaxWidth().height(48.dp), enabled = !busy) { Text(button) }
         }
     }
 }
