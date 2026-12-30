@@ -46,13 +46,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.json.JSONArray
 import org.json.JSONObject
 
 object Config {
-    private val values = mutableStateMapOf("connections" to 8, "parallel" to 3, "limit" to 0, "retries" to 3, "sort" to 0, "min" to 0, "theme" to 0, "check" to 7, "popups" to 1, "ytchannel" to 0, "npchannel" to 0, "detect" to 1)
+    private val values = mutableStateMapOf("connections" to 8, "parallel" to 3, "limit" to 0, "retries" to 3, "sort" to 0, "min" to 0, "theme" to 0, "check" to 7, "popups" to 1, "ytchannel" to 0, "npchannel" to 0, "detect" to 1, "restore" to 0, "search" to 2)
     private var prefs: SharedPreferences? = null
     private var busy = 0
     private var window = 0L
@@ -105,8 +106,8 @@ fun Label(icon: ImageVector, text: String) {
 
 @Composable
 fun FloatingMenu(open: Boolean, close: () -> Unit, modifier: Modifier = Modifier, offset: DpOffset = DpOffset.Zero,
-    content: @Composable ColumnScope.() -> Unit) {
-    DropdownMenu(open, close, modifier, offset = offset, shape = RoundedCornerShape(16.dp),
+    focusable: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
+    DropdownMenu(open, close, modifier, offset = offset, properties = PopupProperties(focusable = focusable), shape = RoundedCornerShape(16.dp),
         containerColor = MaterialTheme.colorScheme.surface, shadowElevation = 8.dp, content = content)
 }
 
@@ -379,12 +380,12 @@ fun RulesPage(close: () -> Unit) {
     }
 }
 
-private fun send(c: Context, uri: Uri, share: Boolean) {
+private fun send(c: Context, uri: Uri, share: Boolean, type: String) {
     runCatching {
         val i = Intent(if (share) Intent.ACTION_SEND else Intent.ACTION_VIEW).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        c.startActivity(if (share) Intent.createChooser(i.setType("video/*").putExtra(Intent.EXTRA_STREAM, uri), null)
-            else i.setDataAndType(uri, "video/*"))
-    }
+        c.startActivity(if (share) Intent.createChooser(i.setType(type).putExtra(Intent.EXTRA_STREAM, uri), null)
+            else i.setDataAndType(uri, type))
+    }.onFailure { Toast.makeText(c, "No app can open this file", Toast.LENGTH_SHORT).show() }
 }
 
 @Composable
@@ -420,9 +421,9 @@ fun DownloadsPage(settings: () -> Unit, close: () -> Unit) {
             val uri = d.file
             val saved = d.status == "Saved"
             val paused = d.status == "Paused"
-            Item(if (d.running) Icons.Rounded.Downloading else if (saved) Icons.Rounded.Movie
+            Item(if (d.running) Icons.Rounded.Downloading else if (saved) (if (d.spec.optBoolean("file")) Icons.Rounded.Description else Icons.Rounded.Movie)
                     else if (paused) Icons.Rounded.Pause else Icons.Rounded.ErrorOutline,
-                d.name, d.detail(context), onClick = { if (uri != null) send(context, uri, false) },
+                d.name, d.detail(context), onClick = { if (uri != null) send(context, uri, false, d.mime) },
                 below = {
                     if (d.running && d.percent < 0) LinearProgressIndicator(Modifier.fillMaxWidth())
                     else if (d.running || paused) LinearProgressIndicator(progress = { d.percent / 100f }, modifier = Modifier.fillMaxWidth())
@@ -435,8 +436,8 @@ fun DownloadsPage(settings: () -> Unit, close: () -> Unit) {
                     IconButton({ menu = true }) { Icon(Icons.Rounded.MoreVert, "Options") }
                     DropdownMenu(menu, { menu = false }, shape = RoundedCornerShape(20.dp)) {
                         if (uri != null) {
-                            MenuItem(Icons.Rounded.PlayArrow, "Open") { menu = false; send(context, uri, false) }
-                            MenuItem(Icons.Rounded.Share, "Share") { menu = false; send(context, uri, true) }
+                            MenuItem(Icons.Rounded.PlayArrow, "Open") { menu = false; send(context, uri, false, d.mime) }
+                            MenuItem(Icons.Rounded.Share, "Share") { menu = false; send(context, uri, true, d.mime) }
                             MenuItem(Icons.Rounded.Delete, "Delete file") {
                                 menu = false
                                 runCatching { context.contentResolver.delete(uri, null, null) }
@@ -465,7 +466,13 @@ fun SettingsPage(close: () -> Unit) {
         item { Section("Theme") }
         item { ThemePicker(group(first = true, last = true)) }
         item { Section("Browsing") }
-        item { Toggle(group(first = true, last = true), Icons.Rounded.Block, "Popup blocker", "Block popups and redirects", "popups") }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Setting(group(first = true), Icons.Rounded.Restore, "Restore tabs", "What to show when the app starts", "restore",
+                    listOf(0, 1, 2)) { listOf("Last tab", "New tab", "Off")[it] }
+                Toggle(group(last = true), Icons.Rounded.Block, "Popup blocker", "Block popups and redirects", "popups")
+            }
+        }
         item { Section("Updates") }
         item { Updates() }
         item { Section("Downloads") }

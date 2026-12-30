@@ -8,6 +8,7 @@ import android.media.*
 import android.net.Uri
 import android.os.*
 import android.text.format.Formatter
+import android.webkit.MimeTypeMap
 import androidx.compose.runtime.*
 import androidx.media3.common.util.MediaFormatUtil
 import androidx.media3.muxer.Mp4Muxer
@@ -15,6 +16,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.util.concurrent.*
@@ -25,6 +27,7 @@ import javax.crypto.spec.SecretKeySpec
 import kotlin.concurrent.thread
 
 private val ACTIVE = setOf("Queued", "Downloading", "Converting")
+private const val CHUNK = 4L shl 20
 
 class Download(val uid: Long, val name: String, val spec: JSONObject) {
     var status by mutableStateOf("Paused")
@@ -38,6 +41,9 @@ class Download(val uid: Long, val name: String, val spec: JSONObject) {
     private var at = SystemClock.elapsedRealtime()
     val id get() = (uid % 1_000_000_000).toInt() + 2
     val running get() = status in ACTIVE
+    val mime get() = if (!spec.optBoolean("file")) "video/*"
+        else MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+            ?: spec.optString("mime").ifEmpty { "*/*" }
 
     fun sample() {
         val now = SystemClock.elapsedRealtime()
@@ -69,6 +75,7 @@ class Download(val uid: Long, val name: String, val spec: JSONObject) {
 
 object Downloads {
     val jobs = mutableStateListOf<Download>()
+    val live = ConcurrentHashMap<Long, Incoming>()
     private var prefs: SharedPreferences? = null
 
     fun work(c: Context, uid: Long) = File(c.filesDir, "jobs/$uid")
@@ -80,6 +87,7 @@ object Downloads {
     fun part(job: Download) = File(dir(job), "mg-${job.uid}.part")
 
     fun clear(c: Context, job: Download) {
+        live.remove(job.uid)?.close()
         work(c, job.uid).deleteRecursively()
         part(job).delete()
     }
@@ -110,9 +118,10 @@ object Downloads {
         prefs?.edit()?.putString("jobs", list.toString())?.apply()
     }
 
-    fun add(c: Context, name: String, spec: JSONObject) {
+    fun add(c: Context, name: String, spec: JSONObject, source: Incoming? = null) {
         val job = Download(System.currentTimeMillis(), name, spec.put("dir", Config.folder))
         job.status = "Queued"
+        if (source != null) live[job.uid] = source
         jobs.add(job)
         save()
         start(c, job)
@@ -306,18 +315,17 @@ class DownloadService : Service() {
         }
     }
 
-    private fun saveFile(job: Download, progress: (Int, Long) -> Unit): List<File> {
-        val url = job.spec.getString("url")
-        val headers = job.spec.getString("headers")
-        val probe = Http.open(url, JSONObject(headers).put("Range", "bytes=0-0").toString())
-        val length = probe.getHeaderField("Content-Range")?.substringAfter('/')?.toLongOrNull()
-        probe.disconnect()
-        check(length != 0L) { "Empty file" }
-        if (length != null) job.spec.put("total", length)
-        val size = 4L shl 20
+    private fun probe(url: String, headers: String): Long? {
+        val c = Http.open(url, JSONObject(headers).put("Range", "bytes=0-0").toString())
+        val length = c.getHeaderField("Content-Range")?.substringAfter('/')?.toLongOrNull()
+        c.disconnect()
+        return length
+    }
+
+    private fun fetch(job: Download, url: String, headers: String, length: Long?, progress: (Int, Long) -> Unit): File {
+        val size = CHUNK
         val count = if (length == null) 1 else ((length + size - 1) / size).toInt()
         val work = Downloads.work(this, job.uid)
-        File(work, "f").deleteRecursively()
         work.mkdirs()
         val state = File(work, "state")
         val part = Downloads.part(job)
@@ -375,6 +383,70 @@ class DownloadService : Service() {
                 if (done[i] < expected) error("Connection dropped")
             }
         } }
+        return part
+    }
+
+    private fun stream(job: Download, input: InputStream, total: Long, part: File, progress: (Int, Long) -> Unit) {
+        File(Downloads.work(this, job.uid), "state").delete()
+        part.parentFile?.mkdirs()
+        var got = 0L
+        val report = meter(progress) { (if (total > 0) got * 100 / total else -1L) to got }
+        report()
+        FileOutputStream(part).use { out ->
+            val buffer = ByteArray(1 shl 16)
+            while (true) {
+                check(job.stop == null)
+                val n = input.read(buffer)
+                if (n < 0) break
+                out.write(buffer, 0, n)
+                got += n
+                Config.throttle(n)
+                report()
+            }
+        }
+        if (got < total) error("Connection dropped")
+    }
+
+    private fun saveAny(job: Download, progress: (Int, Long) -> Unit): File {
+        val url = job.spec.getString("url")
+        val headers = job.spec.getString("headers")
+        val total = job.spec.optLong("total")
+        val source = Downloads.live.remove(job.uid)
+        val part = Downloads.part(job)
+        try {
+            var done = false
+            if (total > 0 && url.isNotEmpty() && runCatching { probe(url, headers) }.getOrNull() == total) {
+                val result = runCatching { fetch(job, url, headers, total, progress) }
+                done = result.isSuccess
+                if (!done && (source == null || job.stop != null)) result.getOrThrow()
+            }
+            if (!done) {
+                if (source != null) stream(job, source.body, total, part, progress)
+                else {
+                    check(url.isNotEmpty()) { "Link expired, download it again" }
+                    val c = Http.open(url, headers)
+                    val length = c.contentLengthLong
+                    val page = c.contentType?.startsWith("text/html") == true && !job.spec.optString("mime").startsWith("text/html")
+                    check(!page && (total <= 0 || length < 0 || length == total)) { "Link expired, download it again" }
+                    c.inputStream.use { stream(job, it, if (length > 0) length else total, part, progress) }
+                }
+            }
+        } finally { source?.close() }
+        val extension = job.name.substringAfterLast('.', "")
+        return publish(job, part, extension, job.name.removeSuffix(".$extension"))
+    }
+
+    private fun saveFile(job: Download, progress: (Int, Long) -> Unit): List<File> {
+        if (job.spec.optBoolean("file")) return listOf(saveAny(job, progress))
+        val url = job.spec.getString("url")
+        val headers = job.spec.getString("headers")
+        val length = probe(url, headers)
+        check(length != 0L) { "Empty file" }
+        if (length != null) job.spec.put("total", length)
+        val work = Downloads.work(this, job.uid)
+        File(work, "f").deleteRecursively()
+        val part = fetch(job, url, headers, length, progress)
+        val size = CHUNK
         val audio = job.spec.optString("audio")
         val webm = job.spec.optString("ext") == "webm" || url.substringBefore('?').endsWith(".webm") || url.contains("mime=video%2Fwebm")
         val extension = if (webm) "webm" else "mp4"
@@ -537,14 +609,15 @@ class DownloadService : Service() {
     private fun target(job: Download, name: String, ext: String): File {
         val dir = Downloads.dir(job)
         val clean = name.replace(Regex("[\\\\/:*?\"<>|\\n]"), "_").take(80)
-        var file = File(dir, "$clean.$ext")
+        val tail = if (ext.isEmpty()) "" else ".$ext"
+        var file = File(dir, "$clean$tail")
         var n = 1
-        while (file.exists()) file = File(dir, "$clean (${n++}).$ext")
+        while (file.exists()) file = File(dir, "$clean (${n++})$tail")
         return file
     }
 
-    private fun publish(job: Download, part: File, ext: String): File = synchronized(Downloads) {
-        val out = target(job, job.name, ext)
+    private fun publish(job: Download, part: File, ext: String, name: String = job.name): File = synchronized(Downloads) {
+        val out = target(job, name, ext)
         check(part.renameTo(out)) { "Save failed" }
         out
     }

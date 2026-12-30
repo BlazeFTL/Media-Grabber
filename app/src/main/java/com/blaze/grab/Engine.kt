@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import androidx.compose.runtime.*
+import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.*
 import org.mozilla.geckoview.GeckoSession.*
@@ -27,6 +28,12 @@ class Tab(val session: GeckoSession) {
     var judge: Runnable? = null
     var loaded = true
     var probe = ""
+    var pending: String? = null
+    var hold = false
+    var state = ""
+    var temp = false
+    var committed = ""
+    var opener: Tab? = null
     var action: WebExtension.Action? = null
     var icon by mutableStateOf<Bitmap?>(null)
     var badge by mutableStateOf("")
@@ -100,6 +107,10 @@ object Engine {
     private var scripted = ""
     private var uboExt: WebExtension? = null
     private val main = Handler(Looper.getMainLooper())
+    var incoming by mutableStateOf<Incoming?>(null)
+    private var booted = false
+    private var restored = false
+    private val saver = Runnable { save() }
 
     fun start(c: Context) {
         if (::runtime.isInitialized) return
@@ -118,7 +129,7 @@ object Engine {
                     override fun onOpenOptionsPage(source: WebExtension) { closePanel(); uboUrl?.let { newTab(); load(it) } }
                 })
                 tabs.forEach { attach(it) } }, { uboError = it?.message ?: "failed to load" })
-        ext.ensureBuiltIn("resource://android/assets/sniffer/", "sniffer@blazeftl.grabber").accept { e ->
+        ext.ensureBuiltIn("resource://android/assets/sniffer/", "sniffer@blazeftl.grabber").accept({ e ->
             sniffer = e
             e?.setMessageDelegate(object : WebExtension.MessageDelegate {
                 override fun onMessage(nativeApp: String, message: Any, sender: WebExtension.MessageSender): GeckoResult<Any>? {
@@ -129,12 +140,32 @@ object Engine {
                     return null
                 }
             }, "browser")
-            sniff { if (detecting) tabs.forEach { if (it.url.startsWith("http")) it.session.loadUri(it.url) } }
-        }
+            sniff {
+                if (detecting) tabs.forEach { if (it.pending == null && it.url.startsWith("http")) it.session.loadUri(it.url) }
+                boot()
+            }
+        }, { boot() })
+        main.postDelayed({ boot() }, 4000)
+    }
+
+    private fun boot() {
+        if (booted) return
+        booted = true
+        current?.let { wake(it) }
+    }
+
+    private fun wake(t: Tab) {
+        val state = t.pending ?: return
+        if (!t.session.isOpen) t.session.open(runtime)
+        if (!booted) return
+        t.pending = null
+        val saved = state.takeIf { it.isNotEmpty() }?.let { SessionState.fromString(it) }
+            ?.takeIf { s -> runCatching { s.getOrNull(s.currentIndex)?.uri == t.url }.getOrDefault(false) }
+        if (saved != null) t.session.restoreState(saved) else t.session.loadUri(t.url)
     }
 
     private fun sniff(done: () -> Unit) {
-        val e = sniffer ?: return
+        val e = sniffer ?: return done()
         val controller = runtime.webExtensionController
         val source = WebExtensionController.EnableSource.APP
         (if (detecting) controller.enable(e, source) else controller.disable(e, source))
@@ -265,12 +296,18 @@ object Engine {
         val t = Tab(s)
         s.navigationDelegate = object : NavigationDelegate {
             override fun onLocationChange(session: GeckoSession, url: String?, perms: MutableList<PermissionDelegate.ContentPermission>, hasUserGesture: Boolean) {
+                if (t.hold) {
+                    if (url == null || url == "about:blank") return
+                    t.hold = false
+                }
                 t.url = url?.takeIf { it != "about:blank" } ?: ""
+                t.committed = t.url
                 if (detecting) {
                     YouTube.load(t.url)
                     Facebook.load(t.url)
                 }
                 if (t == current && t.url.startsWith("http")) Store.history.add(t.url, "")
+                keep()
             }
             override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) { t.back = canGoBack }
             override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) { t.forward = canGoForward }
@@ -293,9 +330,11 @@ object Engine {
                 val opener = t.url
                 if (rule != false && tabs.none { it.probe == target }) main.post {
                     val test = newTab(front = false)
+                    test.temp = true
+                    test.opener = t
                     test.probe = target
                     watch(test, opener) { close(test); select(t); allowed = target; t.session.loadUri(target) }
-                    test.session.loadUri(target)
+                    test.session.load(Loader().uri(target).referrer(opener))
                 }
                 return GeckoResult.deny()
             }
@@ -305,6 +344,8 @@ object Engine {
                 val rule = Rules.get(uri)
                 if (blocking && rule == false && !same && !extension) return null
                 val child = newTab(open = false, front = false)
+                child.temp = true
+                child.opener = t
                 if (!blocking || extension || rule == true || (uri != scripted && same)) select(child)
                 else watch(child, t.url) { select(child) }
                 return GeckoResult.fromValue(child.session)
@@ -332,8 +373,10 @@ object Engine {
         }
         s.contentDelegate = object : ContentDelegate {
             override fun onTitleChange(session: GeckoSession, title: String?) {
+                if (t.hold) return
                 t.title = title ?: t.url
                 if (t == current && t.url.startsWith("http")) Store.history.title(t.url, t.title)
+                keep()
             }
             override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
                 fullscreen = fullScreen
@@ -341,7 +384,7 @@ object Engine {
             }
             override fun onCloseRequest(session: GeckoSession) { close(t) }
             override fun onExternalResponse(session: GeckoSession, response: org.mozilla.geckoview.WebResponse) {
-                if (t.url.startsWith("moz-extension:")) Transfer.save(response) else response.body?.close()
+                if (t.url.startsWith("moz-extension:")) Transfer.save(response) else offer(t, response)
             }
             override fun onContextMenu(session: GeckoSession, screenX: Int, screenY: Int, element: ContentDelegate.ContextElement) {
                 val url = element.linkUri?.takeIf { it.isNotEmpty() } ?: return
@@ -355,6 +398,12 @@ object Engine {
         }
         s.progressDelegate = object : ProgressDelegate {
             override fun onProgressChange(session: GeckoSession, progress: Int) { t.progress = progress }
+            override fun onSessionStateChange(session: GeckoSession, sessionState: SessionState) {
+                if (t.hold) return
+                val s: String? = sessionState.toString()
+                t.state = s ?: ""
+                keep()
+            }
             override fun onPageStart(session: GeckoSession, url: String) {
                 t.loads++
                 YtDlp.reset(t.url)
@@ -375,6 +424,7 @@ object Engine {
         if (at in 0..tabs.size) tabs.add(at, t) else tabs.add(t)
         attach(t)
         if (front) select(t)
+        keep()
         return t
     }
 
@@ -388,10 +438,12 @@ object Engine {
         current?.takeIf { it != t && it.session.isOpen }?.let { ext.setTabActive(it.session, false); it.session.setActive(false) }
         current = t
         t.hidden = false
+        wake(t)
         if (t.session.isOpen) {
             ext.setTabActive(t.session, true)
             t.session.setActive(true)
         }
+        keep()
     }
 
     fun close(t: Tab) {
@@ -404,16 +456,105 @@ object Engine {
         if (current == t) { current = null; if (tabs.isEmpty()) newTab() else select(tabs.last()) }
         t.session.close()
         if (t.pinned) savePins()
+        keep()
+    }
+
+    private fun offer(t: Tab, response: org.mozilla.geckoview.WebResponse) {
+        val orphan = t.temp && t.committed.isEmpty()
+        val page = t.committed.ifEmpty { t.opener?.committed.orEmpty() }
+        if (!orphan) t.url = t.committed
+        if (orphan) {
+            t.judge?.let { main.removeCallbacks(it) }
+            t.judge = null
+            if (popup?.tab == t) popup = null
+            if (tabs.remove(t) && current == t) {
+                current = null
+                if (t.session.isOpen) t.session.setActive(false)
+                val previous = t.opener?.takeIf { it in tabs } ?: tabs.lastOrNull()
+                if (previous != null) select(previous) else newTab()
+            }
+        }
+        val release: () -> Unit = { if (orphan) main.post { t.session.close() } }
+        val body = response.body
+        if (body == null || incoming != null) {
+            body?.close()
+            release()
+        } else incoming = Incoming.of(response, body, page, release)
     }
 
     private fun savePins() = Store.pins.set(tabs.filter { it.pinned && it.url.startsWith("http") }.map { Site(it.url, it.title) })
 
-    fun restore() = Store.pins.items.toList().forEach {
-        val t = newTab(front = false)
-        t.pinned = true
-        t.url = it.url
-        t.title = it.title
-        t.session.loadUri(it.url)
+    private fun revive(url: String, title: String, state: String = "", desktop: Boolean = false, pinned: Boolean = false): Tab {
+        val t = newTab(open = url.isEmpty(), front = false)
+        t.pinned = pinned
+        if (desktop) mode(t, true)
+        if (url.isNotEmpty()) {
+            t.url = url
+            t.title = title
+            t.state = state
+            t.pending = state
+            t.hold = true
+        }
+        return t
+    }
+
+    fun restore(fresh: Boolean, link: String?) {
+        val mode = Config["restore"]
+        val saved = if (fresh && mode == 2) null else runCatching {
+            JSONObject(app.getSharedPreferences("tabs", Context.MODE_PRIVATE).getString("data", "")!!)
+        }.getOrNull()
+        if (saved == null) Store.pins.items.toList().forEach { revive(it.url, it.title, pinned = true) }
+        else {
+            val list = saved.getJSONArray("tabs")
+            var pick: Tab? = null
+            for (i in 0 until list.length()) {
+                val o = list.getJSONObject(i)
+                val t = revive(o.getString("url"), o.optString("title"), o.optString("state"),
+                    o.optBoolean("desktop"), o.optBoolean("pinned"))
+                if (i == saved.optInt("current")) pick = t
+            }
+            (pick ?: tabs.lastOrNull())?.let { select(it) }
+        }
+        if (link != null) {
+            newTab()
+            load(link)
+        } else if (current == null || (fresh && mode == 1 && current?.url != "")) newTab()
+        restored = true
+        keep()
+    }
+
+    fun resume() {
+        when (Config["restore"]) {
+            1 -> if (current?.url != "") newTab()
+            2 -> {
+                val old = tabs.filter { !it.pinned }
+                newTab()
+                old.forEach { close(it) }
+            }
+        }
+    }
+
+    private fun keep() {
+        if (!main.hasCallbacks(saver)) main.postDelayed(saver, 1000)
+    }
+
+    fun save() {
+        if (!restored) return
+        main.removeCallbacks(saver)
+        val list = tabs.filter { !it.hidden && (it.url.isEmpty() || it.url.startsWith("http")) }
+        val data = JSONArray()
+        list.forEach {
+            data.put(JSONObject().put("url", it.url).put("title", it.title).put("state", if (it.url.isEmpty()) "" else it.state)
+                .put("desktop", it.desktop).put("pinned", it.pinned))
+        }
+        app.getSharedPreferences("tabs", Context.MODE_PRIVATE).edit()
+            .putString("data", JSONObject().put("current", list.indexOf(current)).put("tabs", data).toString()).apply()
+    }
+
+    fun home(t: Tab) {
+        t.pending = null
+        t.hold = false
+        t.session.loadUri("about:blank")
     }
 
     fun pin(t: Tab) {
@@ -422,6 +563,7 @@ object Engine {
         tabs.remove(t)
         tabs.add(tabs.count { it.pinned }, t)
         savePins()
+        keep()
     }
 
     fun newTabAfterCurrent() {
@@ -431,16 +573,23 @@ object Engine {
 
     fun openInNewTab(url: String) {
         val t = newTab(front = false, at = maxOf(tabs.indexOf(current) + 1, tabs.count { it.pinned }))
+        t.temp = true
+        t.opener = current
         t.url = url
         t.session.loadUri(url)
     }
 
-    fun desktop(t: Tab, on: Boolean) {
+    private fun mode(t: Tab, on: Boolean) {
         t.desktop = on
         t.session.settings.userAgentMode =
             if (on) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
         t.session.settings.viewportMode =
             if (on) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+    }
+
+    fun desktop(t: Tab, on: Boolean) {
+        mode(t, on)
+        keep()
         if (t.url.isEmpty()) return
         val uri = Uri.parse(t.url)
         val host = uri.host ?: ""
@@ -451,7 +600,12 @@ object Engine {
     fun clearHistory() {
         Store.history.clear()
         closed.clear()
-        tabs.forEach { it.session.purgeHistory() }
+        tabs.forEach {
+            it.state = ""
+            if (it.pending != null) it.pending = ""
+            if (it.session.isOpen) it.session.purgeHistory()
+        }
+        keep()
     }
 
     fun clearCookies(done: () -> Unit) {
@@ -490,8 +644,8 @@ object Engine {
         val u = when {
             "://" in v -> v
             "." in v && " " !in v -> "https://$v"
-            else -> "https://duckduckgo.com/?q=" + Uri.encode(v)
+            else -> Search.current.query + Uri.encode(v)
         }
-        current?.let { it.url = u; it.session.loadUri(u) }
+        current?.let { it.pending = null; it.hold = false; it.url = u; it.session.loadUri(u) }
     }
 }

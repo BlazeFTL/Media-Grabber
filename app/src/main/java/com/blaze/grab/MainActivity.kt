@@ -90,12 +90,18 @@ class MainActivity : ComponentActivity() {
         Downloads.load(this)
         Updater.start(this)
         NewPipeCheck.start(this)
-        if (Engine.tabs.isEmpty()) { Engine.restore(); Engine.newTab(); intent?.dataString?.let { Engine.load(it) } }
-        else if (state == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) intent.dataString?.let { Engine.open(it) }
+        val link = if (state == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) intent.dataString else null
+        if (Engine.tabs.isEmpty()) Engine.restore(state == null, link)
+        else if (link != null) Engine.open(link)
+        else if (state == null && intent.action == Intent.ACTION_MAIN) Engine.resume()
         if (state == null) {
             if (Build.VERSION.SDK_INT >= 33) notifications.launch("android.permission.POST_NOTIFICATIONS") else askFiles()
         }
         setContent { MaterialTheme(colorScheme = Themes.scheme()) { key(Engine.opened) { Browser() } } }
+    }
+    override fun onPause() {
+        super.onPause()
+        Engine.save()
     }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -127,7 +133,7 @@ fun Browser() {
         .distinctBy { if (it.seconds > 0) listOf(it.height, it.res, it.seconds, it.bytes) else it.url }
         .sortedWith(compareByDescending<Video> { it.height }.thenByDescending { it.bytes })
     fun end(value: String) = TextFieldValue(value, TextRange(value.length))
-    fun home() { tab.session.loadUri("about:blank") }
+    fun home() { Engine.home(tab) }
     fun snap() {
         val v = view ?: return
         val t = Engine.current ?: return
@@ -211,7 +217,11 @@ fun Browser() {
                                 editing = it.isFocused
                             },
                             decorationBox = { input ->
-                                Row(Modifier.padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Row(Modifier.padding(start = if (editing) 4.dp else 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    if (editing) {
+                                        SearchPicker()
+                                        Spacer(Modifier.width(8.dp))
+                                    }
                                     Box(Modifier.weight(1f)) {
                                         if (if (editing) field.text.isEmpty() else tab.url.isEmpty()) Text("Search or enter address",
                                             maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -271,7 +281,7 @@ fun Browser() {
                                 MenuItem(Icons.Outlined.Laptop, "Desktop site", state = if (tab.desktop) "On" else "Off") {
                                     menu = false; Engine.desktop(tab, !tab.desktop)
                                 }
-                                MenuItem(Icons.Outlined.OndemandVideo, "Media detection", state = if (Engine.detecting) "On" else "Off") {
+                                MenuItem(Icons.Outlined.OndemandVideo, "Detect media", state = if (Engine.detecting) "On" else "Off") {
                                     menu = false; Engine.detect(!Engine.detecting)
                                 }
                                 HorizontalDivider()
@@ -363,5 +373,6 @@ fun Browser() {
     PopupDialog()
     AppLinkDialog()
     LinkDialog()
+    FileDialog()
     UboPanel()
 }
