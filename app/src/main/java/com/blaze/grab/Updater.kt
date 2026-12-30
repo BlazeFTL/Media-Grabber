@@ -95,12 +95,16 @@ object Updater {
         }
     }
 
-    fun ignore(days: Int) {
+    private fun snooze(until: Long, note: String) {
         val r = release ?: return
-        prefs?.edit()?.putString("ignored", r.version)?.putLong("until", System.currentTimeMillis() + days * DAY)?.apply()
+        prefs?.edit()?.putString("ignored", r.version)?.putLong("until", until)?.apply()
         popup = false
-        status = "Ignored for $days days"
+        status = note
     }
+
+    fun ignore(days: Int) = snooze(System.currentTimeMillis() + days * DAY, "Ignored for $days days")
+
+    fun never() = snooze(Long.MAX_VALUE, "No reminders for this version")
 
     fun install(c: Context) {
         val r = release ?: return
@@ -166,11 +170,14 @@ class InstallReceiver : BroadcastReceiver() {
 @Composable
 fun IgnoreButton() {
     var open by remember { mutableStateOf(false) }
-    Box {
-        TextButton({ open = true }) { Text("Ignore") }
-        DropdownMenu(open, { open = false }) {
-            listOf(7, 15, 30).forEach { days ->
-                DropdownMenuItem(text = { Text("$days days") }, onClick = { open = false; Updater.ignore(days) })
+    Row {
+        TextButton({ Updater.never() }) { Text("Never remind") }
+        Box {
+            TextButton({ open = true }) { Text("Ignore") }
+            DropdownMenu(open, { open = false }) {
+                listOf(7, 15, 30).forEach { days ->
+                    DropdownMenuItem(text = { Text("$days days") }, onClick = { open = false; Updater.ignore(days) })
+                }
             }
         }
     }

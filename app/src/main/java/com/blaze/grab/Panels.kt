@@ -15,6 +15,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.*
+import android.net.Uri
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -56,6 +58,40 @@ fun UboPanel() {
                 }
                 if (!Engine.uboReady) CircularProgressIndicator(Modifier.align(Alignment.Center))
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SiteSheet(tab: Tab, close: () -> Unit) {
+    val context = LocalContext.current
+    var cache by remember { mutableStateOf<Boolean?>(null) }
+    val url = remember { tab.url }
+    val host = Uri.parse(url).host ?: url
+    ModalBottomSheet(close) {
+        Column(Modifier.padding(16.dp, 0.dp, 16.dp, 24.dp), Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                SiteIcon(url, 44.dp)
+                Column(Modifier.padding(start = 14.dp)) {
+                    Text(tab.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                    Text(host, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Item(if (tab.secure) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                if (tab.secure) "Secure connection" else "Connection not secure",
+                if (tab.secure && tab.issuer.isNotEmpty()) "Verified by ${tab.issuer}" else "")
+            Item(Icons.Rounded.Delete, "Clear cookies and site data", "Signs you out of this site", onClick = { cache = false })
+            Item(Icons.Rounded.Cached, "Clear cache", "Cached pages and images of this site", onClick = { cache = true })
+        }
+    }
+    cache?.let { files ->
+        Confirm(if (files) "Clear cache?" else "Clear cookies and site data?", "This cannot be undone. Site: $host", { cache = null }) {
+            Engine.clearSite(url, files) {
+                Toast.makeText(context, "Cleared", Toast.LENGTH_SHORT).show()
+                tab.session.reload()
+            }
+            close()
         }
     }
 }

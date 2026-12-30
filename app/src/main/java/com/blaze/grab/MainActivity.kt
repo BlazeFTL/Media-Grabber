@@ -12,6 +12,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.draw.clip
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import kotlinx.coroutines.Job
+import kotlin.concurrent.thread
 import androidx.compose.ui.platform.LocalDensity
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -116,6 +125,53 @@ private fun Mini(icon: ImageVector, label: String, click: () -> Unit) {
     }
 }
 
+private fun address(url: String) = url.removePrefix("https://").removePrefix("www.")
+
+private fun shield(t: Tab) = if (t.secure) Icons.Outlined.Shield else Icons.Outlined.GppMaybe
+
+@Composable
+private fun TabCount() {
+    Surface(shape = RoundedCornerShape(6.dp), color = Color.Transparent,
+        border = BorderStroke(2.dp, MaterialTheme.colorScheme.onSurfaceVariant)) {
+        Text("${Engine.tabs.size}", Modifier.padding(horizontal = 6.dp), style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+@Composable
+private fun PeekBar(t: Tab) {
+    val http = t.url.startsWith("http")
+    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 4.dp, vertical = 6.dp),
+        Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
+        Surface(Modifier.weight(1f).height(44.dp), shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+            Row(Modifier.padding(start = if (http) 4.dp else 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (http) Mini(shield(t), "Site info") {}
+                Text(if (t.url.isEmpty()) "Search or enter address" else address(t.url), Modifier.weight(1f), maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge,
+                    color = if (t.url.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
+                if (t.url.isNotEmpty()) Mini(Icons.Rounded.Refresh, "Reload") {}
+            }
+        }
+        UboButton(t)
+        BadgeButton("", {}) { Icon(Icons.Rounded.Add, null) }
+        BadgeButton("", {}) { TabCount() }
+        BadgeButton("", {}) { Icon(Icons.Rounded.MoreVert, null) }
+    }
+}
+
+@Composable
+private fun Peek(t: Tab) {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+        val shot = t.shot
+        if (t.url.isEmpty()) Home()
+        else if (shot != null) Image(shot.asImageBitmap(), null, Modifier.fillMaxSize(),
+            alignment = Alignment.TopCenter, contentScale = ContentScale.FillWidth)
+        else Column(Modifier.align(Alignment.Center).padding(24.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
+            SiteIcon(t.url, 64.dp)
+            Text(t.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Browser() {
@@ -140,7 +196,11 @@ fun Browser() {
         if (t.url.isEmpty() || v.session !== t.session) return
         runCatching {
             v.capturePixels().accept({ b ->
-                if (b != null && b.width > 0) t.shot = Bitmap.createScaledBitmap(b, 240, (240 * b.height / b.width).coerceAtLeast(1), true)
+                if (b != null && b.width > 0) thread {
+                    val w = minOf(720, b.width)
+                    t.shot = Bitmap.createScaledBitmap(b, w, (w * b.height / b.width).coerceAtLeast(1), true)
+                        .copy(Bitmap.Config.RGB_565, false)
+                }
             }, {})
         }
     }
@@ -148,23 +208,57 @@ fun Browser() {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val slide = remember { Animatable(0f) }
+    var width by remember { mutableIntStateOf(0) }
+    var side by remember { mutableIntStateOf(1) }
+    var peer by remember { mutableStateOf<Tab?>(null) }
+    var cover by remember { mutableStateOf<Tab?>(null) }
+    var pending by remember { mutableStateOf<Tab?>(null) }
+    var settle by remember { mutableStateOf<Job?>(null) }
+    var dragging by remember { mutableStateOf(false) }
+    val gap = with(density) { 20.dp.roundToPx() }
     fun neighbor(x: Float): Tab? {
         val list = Engine.tabs.filter { !it.hidden }
         val i = list.indexOf(Engine.current)
         return if (i < 0 || x == 0f) null else list.getOrNull(if (x < 0) i + 1 else i - 1)
     }
+    fun commit() {
+        val next = pending ?: return
+        pending = null
+        peer = null
+        cover = next
+        Engine.select(next)
+    }
+    fun moved() = IntOffset(slide.value.roundToInt(), 0)
+    fun beside() = IntOffset(slide.value.roundToInt() + side * (width + gap), 0)
     val swipe = if (editing) Modifier else Modifier.horizontalSwipe(
-        { x -> scope.launch { slide.snapTo(if (neighbor(x) != null) x else x / 5) } },
+        { x ->
+            if (!dragging) {
+                dragging = true
+                settle?.cancel()
+                val interrupted = pending != null
+                commit()
+                cover = null
+                if (!interrupted) snap()
+            }
+            val next = neighbor(x)
+            peer = next
+            if (x != 0f) side = if (x < 0) 1 else -1
+            scope.launch { slide.snapTo(if (next != null) x else x / 5) }
+        },
         { x, speed ->
+            dragging = false
             val far = with(density) { abs(x) > 64.dp.toPx() || (abs(speed) > 500.dp.toPx() && speed * x > 0) }
             val next = neighbor(x).takeIf { far }
-            scope.launch {
-                if (next != null) {
-                    snap()
-                    Engine.select(next)
-                    slide.snapTo(with(density) { -sign(x) * 160.dp.toPx() })
+            pending = next
+            settle = scope.launch {
+                slide.animateTo(if (next != null) -side * (width + gap).toFloat() else 0f,
+                    tween(if (next != null) 200 else 160, easing = LinearOutSlowInEasing))
+                if (next == null) peer = null else {
+                    commit()
+                    slide.snapTo(0f)
+                    delay(250)
+                    cover = null
                 }
-                slide.animateTo(0f)
             }
         })
 
@@ -200,28 +294,31 @@ fun Browser() {
 
     Scaffold(
         topBar = {
-            if (!Engine.fullscreen) Column(swipe.background(MaterialTheme.colorScheme.surface).statusBarsPadding()) {
+            if (!Engine.fullscreen) Column(swipe.onSizeChanged { width = it.width }.background(MaterialTheme.colorScheme.surface)
+                .statusBarsPadding().background(if (peer != null) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surface)) {
                 val running = Downloads.jobs.count { it.running }
+                Box(Modifier.clipToBounds()) {
+                Column(Modifier.offset { moved() }.background(MaterialTheme.colorScheme.surface)) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
-                    if (!editing) BadgeButton("", { home() }) { Icon(Icons.Rounded.Home, "Home") }
                     Surface(Modifier.weight(1f).height(44.dp), shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
                         BasicTextField(
-                            value = if (editing) field else TextFieldValue(tab.url.removePrefix("https://").removePrefix("www.")),
+                            value = if (editing) field else TextFieldValue(address(tab.url)),
                             onValueChange = { if (editing) field = it }, singleLine = true,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
                             keyboardActions = KeyboardActions(onGo = { val input = field.text; focus.clearFocus(); Engine.load(input) }),
-                            modifier = Modifier.fillMaxSize().offset { IntOffset(slide.value.roundToInt(), 0) }.onFocusChanged {
+                            modifier = Modifier.fillMaxSize().onFocusChanged {
                                 if (it.isFocused && !editing) field = end(tab.url)
                                 editing = it.isFocused
                             },
                             decorationBox = { input ->
-                                Row(Modifier.padding(start = if (editing) 4.dp else 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                val http = tab.url.startsWith("http")
+                                Row(Modifier.padding(start = if (editing || http) 4.dp else 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                     if (editing) {
                                         SearchPicker()
                                         Spacer(Modifier.width(8.dp))
-                                    }
+                                    } else if (http) Mini(shield(tab), "Site info") { focus.clearFocus(); sheet = "site" }
                                     Box(Modifier.weight(1f)) {
                                         if (if (editing) field.text.isEmpty() else tab.url.isEmpty()) Text("Search or enter address",
                                             maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -246,14 +343,9 @@ fun Browser() {
                             })
                     }
                     if (!editing) {
-                        BadgeButton("", { snap(); Engine.newTab() }) { Icon(Icons.Rounded.Add, "New tab") }
-                        BadgeButton("", { snap(); sheet = "tabs" }) {
-                            Surface(shape = RoundedCornerShape(6.dp), color = Color.Transparent,
-                                border = BorderStroke(2.dp, MaterialTheme.colorScheme.onSurfaceVariant)) {
-                                Text("${Engine.tabs.size}", Modifier.padding(horizontal = 6.dp), style = MaterialTheme.typography.labelLarge)
-                            }
-                        }
                         UboButton(tab)
+                        BadgeButton("", { snap(); Engine.newTab() }) { Icon(Icons.Rounded.Add, "New tab") }
+                        BadgeButton("", { snap(); sheet = "tabs" }) { TabCount() }
                         Box {
                             BadgeButton(if (running > 0) "$running" else "", { menu = true }) { Icon(Icons.Rounded.MoreVert, "Menu") }
                             val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -292,6 +384,9 @@ fun Browser() {
                     }
                 }
                 if (tab.progress < 100) LinearProgressIndicator(progress = { tab.progress / 100f }, modifier = Modifier.fillMaxWidth())
+                }
+                peer?.let { Box(Modifier.offset { beside() }) { PeekBar(it) } }
+                }
             }
         },
         floatingActionButton = {
@@ -315,10 +410,17 @@ fun Browser() {
         },
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
-            if (tab.url.isEmpty()) Home() else AndroidView(
-                factory = { c -> GeckoView(c).also { view = it } }, modifier = Modifier.fillMaxSize(),
-                update = { if (it.session !== tab.session) { it.releaseSession(); it.setSession(tab.session) } },
-                onRelease = { it.releaseSession(); view = null })
+            Box(Modifier.fillMaxSize().clipToBounds()
+                .background(if (peer != null) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent)) {
+                Box(Modifier.offset { moved() }.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+                    if (tab.url.isEmpty()) Home() else AndroidView(
+                        factory = { c -> GeckoView(c).also { view = it } }, modifier = Modifier.fillMaxSize(),
+                        update = { if (it.session !== tab.session) { it.releaseSession(); it.setSession(tab.session) } },
+                        onRelease = { it.releaseSession(); view = null })
+                    if (cover === tab) Peek(tab)
+                }
+                peer?.let { Box(Modifier.offset { beside() }.fillMaxSize()) { Peek(it) } }
+            }
             if (editing) {
                 val query = field.text.trim()
                 val list = Store.history.items.filter {
@@ -347,6 +449,7 @@ fun Browser() {
         "downloads" -> DownloadsPage({ sheet = "settings" }) { sheet = "" }
         "rules" -> RulesPage { sheet = "" }
         "settings" -> SettingsPage { sheet = "" }
+        "site" -> SiteSheet(tab) { sheet = "" }
     }
     if (!Store.uboAsked && Engine.uboUrl != null) AlertDialog(
         onDismissRequest = { Store.uboAsked = true },

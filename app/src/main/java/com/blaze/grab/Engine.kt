@@ -21,6 +21,8 @@ class Tab(val session: GeckoSession) {
     var hidden = false
     var url by mutableStateOf("")
     var title by mutableStateOf("New tab")
+    var secure by mutableStateOf(false)
+    var issuer by mutableStateOf("")
     var progress by mutableIntStateOf(100)
     var loads by mutableIntStateOf(0)
     var back by mutableStateOf(false)
@@ -397,6 +399,11 @@ object Engine {
             }
         }
         s.progressDelegate = object : ProgressDelegate {
+            override fun onSecurityChange(session: GeckoSession, securityInfo: ProgressDelegate.SecurityInformation) {
+                t.secure = securityInfo.isSecure
+                t.issuer = securityInfo.certificate?.issuerX500Principal?.name
+                    ?.let { Regex("(?:^|,)O=((?:\\\\.|[^,])*)").find(it)?.groupValues?.get(1)?.replace("\\", "") }.orEmpty()
+            }
             override fun onProgressChange(session: GeckoSession, progress: Int) { t.progress = progress }
             override fun onSessionStateChange(session: GeckoSession, sessionState: SessionState) {
                 if (t.hold) return
@@ -616,6 +623,18 @@ object Engine {
     fun clearCache(c: Context, done: () -> Unit) {
         Favicons.clear(c)
         runtime.storageController.clearData(StorageController.ClearFlags.ALL_CACHES).accept({ done() }, {})
+    }
+
+    fun clearSite(url: String, cache: Boolean, done: () -> Unit) {
+        val host = Uri.parse(url).host ?: return
+        val flags = if (cache) StorageController.ClearFlags.ALL_CACHES
+            else StorageController.ClearFlags.COOKIES or StorageController.ClearFlags.DOM_STORAGES or
+                StorageController.ClearFlags.AUTH_SESSIONS
+        val labels = host.split('.')
+        val keep = if (labels.size > 2 && labels.last().length == 2 && labels[labels.size - 2].length <= 3) 3 else 2
+        val base = if (host.all { it.isDigit() || it == '.' }) host else labels.takeLast(keep).joinToString(".")
+        runtime.storageController.clearDataFromHost(host, flags)
+        runtime.storageController.clearDataFromBaseDomain(base, flags).accept({ done() }, {})
     }
 
     fun openUbo(c: Context, page: String = "") {

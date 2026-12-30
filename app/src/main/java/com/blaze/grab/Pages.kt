@@ -17,7 +17,9 @@ import android.os.SystemClock
 import android.text.format.DateUtils
 import android.text.format.Formatter
 import android.widget.Toast
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
+import kotlin.math.roundToInt
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
@@ -462,45 +464,58 @@ fun SettingsPage(close: () -> Unit) {
         if (uri != null) folderPath(uri)?.let { Config.folder = it }
             ?: Toast.makeText(context, "Pick a folder from phone storage or SD card", Toast.LENGTH_LONG).show()
     }
+    val opened = remember { mutableStateMapOf<String, Boolean>() }
+    fun isOpen(name: String) = opened[name] ?: (name != "Updates")
+    fun flip(name: String) { opened[name] = !isOpen(name) }
+    fun visit(url: String) { Engine.newTab(); Engine.load(url); close() }
     Page("Settings", close) {
-        item { Section("Theme") }
-        item { ThemePicker(group(first = true, last = true)) }
-        item { Section("Browsing") }
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Setting(group(first = true), Icons.Rounded.Restore, "Restore tabs", "What to show when the app starts", "restore",
+            Group("Theme", Icons.Rounded.Palette, isOpen("Theme"), { flip("Theme") }) { ThemePicker() }
+        }
+        item {
+            Group("Browsing", Icons.Rounded.Language, isOpen("Browsing"), { flip("Browsing") }) {
+                Setting(Icons.Rounded.Restore, "Restore tabs", "What to show when the app starts", "restore",
                     listOf(0, 1, 2)) { listOf("Last tab", "New tab", "Off")[it] }
-                Toggle(group(last = true), Icons.Rounded.Block, "Popup blocker", "Block popups and redirects", "popups")
+                HorizontalDivider()
+                Toggle(Icons.Rounded.Block, "Popup blocker", "Block popups and redirects", "popups")
             }
         }
-        item { Section("Updates") }
-        item { Updates() }
-        item { Section("Downloads") }
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Erase(group(first = true), Icons.Rounded.Folder, "Download folder", Config.folder) {
+            Group("Updates", Icons.Rounded.SystemUpdate, isOpen("Updates"), { flip("Updates") },
+                if (Updater.release != null) "App update available" else "") { Updates() }
+        }
+        item {
+            Group("Downloads", Icons.Rounded.Download, isOpen("Downloads"), { flip("Downloads") }) {
+                Action(Icons.Rounded.Folder, "Download folder", Config.folder) {
                     if (Environment.isExternalStorageManager()) pick.launch(null)
                     else context.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                         Uri.parse("package:${context.packageName}")))
                 }
-                if (Config.custom) Erase(group(), Icons.Rounded.RestartAlt, "Use default folder", "Download") { Config.folder = "" }
-                Setting(group(), Icons.Rounded.Hub, "Connections per download", "More can be faster",
-                    "connections", listOf(1, 4, 8, 16, 24, 32))
-                Setting(group(), Icons.Rounded.DynamicFeed, "Simultaneous downloads", "Others wait in the queue",
-                    "parallel", (1..6).toList())
-                Setting(group(), Icons.Rounded.Speed, "Speed limit", "In MB per second",
-                    "limit", listOf(0, 1, 2, 5, 10, 20, 50)) { if (it == 0) "Off" else "$it" }
-                Setting(group(last = true), Icons.Rounded.Replay, "Retries", "For each failed part",
-                    "retries", listOf(0, 1, 3, 5, 10))
+                if (Config.custom) {
+                    HorizontalDivider()
+                    Action(Icons.Rounded.RestartAlt, "Use default folder", "Download") { Config.folder = "" }
+                }
+                HorizontalDivider()
+                Range(Icons.Rounded.Hub, "Connections per download", "More can be faster", "connections", 1..64)
+                HorizontalDivider()
+                Range(Icons.Rounded.DynamicFeed, "Simultaneous downloads", "Others wait in the queue", "parallel", 1..10)
+                HorizontalDivider()
+                Range(Icons.Rounded.Speed, "Speed limit", "In MB per second", "limit", 0..100) { if (it == 0) "Off" else "$it MB/s" }
+                HorizontalDivider()
+                Range(Icons.Rounded.Replay, "Retries", "For each failed part", "retries", 0..20)
             }
         }
-        item { Section("Browsing data") }
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Erase(group(first = true), Icons.Rounded.History, "Clear history", "Visited pages and recently closed tabs") { ask = "history" }
-                Erase(group(), Icons.Rounded.Cookie, "Clear cookies", "Signs you out of websites") { ask = "cookies" }
-                Erase(group(last = true), Icons.Rounded.Cached, "Clear cache", "Cached pages, images and site icons") { ask = "cache" }
+            Group("Browsing data", Icons.Rounded.DeleteSweep, isOpen("Browsing data"), { flip("Browsing data") }) {
+                Action(Icons.Rounded.History, "Clear history", "Visited pages and recently closed tabs") { ask = "history" }
+                HorizontalDivider()
+                Action(Icons.Rounded.Cookie, "Clear cookies", "Signs you out of websites") { ask = "cookies" }
+                HorizontalDivider()
+                Action(Icons.Rounded.Cached, "Clear cache", "Cached pages, images and site icons") { ask = "cache" }
             }
+        }
+        item {
+            Group("About", Icons.Rounded.Info, isOpen("About"), { flip("About") }) { About(::visit) }
         }
     }
     if (ask.isNotEmpty()) Confirm("Clear $ask?", "This cannot be undone.", { ask = "" }) {
@@ -524,16 +539,25 @@ private fun folderPath(uri: Uri): String? {
     return File(root, id.substringAfter(':', "")).path
 }
 
-private fun group(first: Boolean = false, last: Boolean = false): RoundedCornerShape {
-    val top = if (first) 28.dp else 6.dp
-    val bottom = if (last) 28.dp else 6.dp
-    return RoundedCornerShape(top, top, bottom, bottom)
-}
-
 @Composable
-private fun Section(title: String) {
-    Text(title, Modifier.padding(start = 12.dp, top = 8.dp, bottom = 2.dp),
-        style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+private fun Group(title: String, icon: ImageVector, open: Boolean, toggle: () -> Unit, note: String = "",
+                  content: @Composable ColumnScope.() -> Unit) {
+    val primary = MaterialTheme.colorScheme.primary
+    Surface(Modifier.fillMaxWidth().padding(bottom = 8.dp), shape = RoundedCornerShape(24.dp), color = Color.White,
+        border = BorderStroke(1.5.dp, primary.copy(alpha = 0.4f))) {
+        Column(Modifier.animateContentSize()) {
+            Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primaryContainer).clickable(onClick = toggle)
+                .padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(icon, null, tint = primary)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, color = primary)
+                    if (note.isNotEmpty()) Text(note, style = MaterialTheme.typography.bodySmall)
+                }
+                Icon(if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, if (open) "Collapse" else "Expand", tint = primary)
+            }
+            if (open) content()
+        }
+    }
 }
 
 @Composable
@@ -550,13 +574,28 @@ private fun Heading(icon: ImageVector, title: String, sub: String) {
 }
 
 @Composable
-private fun Setting(shape: RoundedCornerShape, icon: ImageVector, title: String, sub: String, name: String,
+private fun Setting(icon: ImageVector, title: String, sub: String, name: String,
                     options: List<Int>, label: (Int) -> String = { "$it" }) {
-    Surface(Modifier.fillMaxWidth(), shape = shape, color = Color.White) {
-        Column(Modifier.padding(14.dp), Arrangement.spacedBy(12.dp)) {
-            Heading(icon, title, sub)
-            Chips(name, options, label)
+    Column(Modifier.padding(14.dp), Arrangement.spacedBy(12.dp)) {
+        Heading(icon, title, sub)
+        Chips(name, options, label)
+    }
+}
+
+@Composable
+private fun Range(icon: ImageVector, title: String, sub: String, name: String, range: IntRange,
+                  label: (Int) -> String = { "$it" }) {
+    val value = Config[name]
+    Column(Modifier.padding(14.dp), Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { Heading(icon, title, sub) }
+            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                Text(label(value), Modifier.padding(12.dp, 4.dp), maxLines = 1, style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary)
+            }
         }
+        Slider(value.toFloat(), { Config.set(name, it.roundToInt()) },
+            valueRange = range.first.toFloat()..range.last.toFloat())
     }
 }
 
@@ -585,18 +624,15 @@ private fun Chips(name: String, options: List<Int>, label: (Int) -> String, quie
 }
 
 @Composable
-private fun Toggle(shape: RoundedCornerShape, icon: ImageVector, title: String, sub: String, name: String) {
-    Surface(Modifier.fillMaxWidth(), shape = shape, color = Color.White) {
-        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { Heading(icon, title, sub) }
-            Switch(Config[name] == 1, { Config.set(name, if (it) 1 else 0) })
-        }
+private fun Toggle(icon: ImageVector, title: String, sub: String, name: String) {
+    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) { Heading(icon, title, sub) }
+        Switch(Config[name] == 1, { Config.set(name, if (it) 1 else 0) })
     }
 }
 
 @Composable
-private fun ThemePicker(shape: RoundedCornerShape) {
-    Surface(Modifier.fillMaxWidth(), shape = shape, color = Color.White) {
+private fun ThemePicker() {
         Column(Modifier.padding(14.dp), Arrangement.spacedBy(8.dp)) {
             listOf("Solid" to Themes.solid, "Mixed" to Themes.mixed).forEach { (title, list) ->
                 Text(title, style = MaterialTheme.typography.titleSmall)
@@ -616,7 +652,6 @@ private fun ThemePicker(shape: RoundedCornerShape) {
                 }
             }
         }
-    }
 }
 
 @Composable
@@ -627,53 +662,77 @@ private fun Updates() {
     val ytdlp = YtDlp.status
     val newpipe = NewPipeCheck.text()
     val channel: (Int) -> String = { if (it == 0) "Stable" else "Nightly" }
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        UpdateCard(Icons.Rounded.SystemUpdate, "Media Grabber app",
-            if (release != null) "Version ${release.version} available · installed ${Updater.current}"
-            else "Installed ${Updater.current}" + if (app.isEmpty()) "" else " · $app",
-            if (release != null) "Update app" else "Check for app update",
-            app == "Checking…" || Updater.percent >= 0,
-            { if (release != null) Updater.install(context) else Updater.check(true) }) {
-            if (release != null && app.isNotEmpty()) Text(app, style = MaterialTheme.typography.bodySmall)
-            if (Updater.percent >= 0) LinearProgressIndicator(progress = { Updater.percent / 100f }, modifier = Modifier.fillMaxWidth())
-            if (release != null) IgnoreButton()
+    UpdateRow(Icons.Rounded.SystemUpdate, "Media Grabber app",
+        if (release != null) "Version ${release.version} available · installed ${Updater.current}"
+        else "Installed ${Updater.current}" + if (app.isEmpty()) "" else " · $app",
+        if (release != null) "Update" else "Check",
+        app == "Checking…" || Updater.percent >= 0,
+        { if (release != null) Updater.install(context) else Updater.check(true) }) {
+        if (release != null && app.isNotEmpty()) Text(app, style = MaterialTheme.typography.bodySmall)
+        if (Updater.percent >= 0) LinearProgressIndicator(progress = { Updater.percent / 100f }, modifier = Modifier.fillMaxWidth())
+        if (release != null) IgnoreButton()
+    }
+    HorizontalDivider()
+    UpdateRow(Icons.Rounded.Download, "yt-dlp",
+        ytdlp.ifEmpty { YtDlp.installed(context).let { if (it.isEmpty()) "Bundled version" else "Installed $it" } },
+        "Update", ytdlp.startsWith("Updating") || ytdlp.startsWith("Starting"),
+        { YtDlp.update(context) }) {
+        Text("Video engine for most sites. Version type:", style = MaterialTheme.typography.bodySmall)
+        Chips("ytchannel", listOf(0, 1), channel, quiet = true)
+    }
+    HorizontalDivider()
+    UpdateRow(Icons.Rounded.Extension, "NewPipeExtractor", newpipe,
+        "Check", newpipe == "Checking…", { NewPipeCheck.check(context) }) {
+        Text("YouTube engine. New versions arrive with app updates. Version type:", style = MaterialTheme.typography.bodySmall)
+        Chips("npchannel", listOf(0, 1), channel, quiet = true)
+    }
+    HorizontalDivider()
+    Range(Icons.Rounded.Schedule, "Automatic checks", "For all three. yt-dlp also installs by itself.", "check", 1..30) {
+        if (it == 1) "Daily" else "$it days"
+    }
+}
+
+@Composable
+private fun UpdateRow(icon: ImageVector, name: String, state: String, button: String, busy: Boolean,
+                      click: () -> Unit, extra: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.padding(14.dp), Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { Heading(icon, name, state) }
+            AccentButton(click, Modifier.padding(start = 8.dp).height(40.dp), enabled = !busy) { Text(button) }
         }
-        UpdateCard(Icons.Rounded.Download, "yt-dlp",
-            ytdlp.ifEmpty { YtDlp.installed(context).let { if (it.isEmpty()) "Bundled version" else "Installed $it" } },
-            "Update yt-dlp", ytdlp.startsWith("Updating") || ytdlp.startsWith("Starting"),
-            { YtDlp.update(context) }) {
-            Text("Video engine for most sites. Version type:", style = MaterialTheme.typography.bodySmall)
-            Chips("ytchannel", listOf(0, 1), channel, quiet = true)
-        }
-        UpdateCard(Icons.Rounded.Extension, "NewPipeExtractor", newpipe,
-            "Check NewPipeExtractor", newpipe == "Checking…", { NewPipeCheck.check(context) }) {
-            Text("YouTube engine. New versions arrive with app updates. Version type:", style = MaterialTheme.typography.bodySmall)
-            Chips("npchannel", listOf(0, 1), channel, quiet = true)
-        }
-        Surface(Modifier.fillMaxWidth(), shape = group(first = true, last = true), color = Color.White) {
-            Column(Modifier.padding(14.dp), Arrangement.spacedBy(12.dp)) {
-                Heading(Icons.Rounded.Schedule, "Automatic checks", "For all three. yt-dlp also installs by itself.")
-                Chips("check", listOf(7, 15, 30), { if (it == 7) "Weekly" else if (it == 15) "15 days" else "Monthly" }, quiet = true)
+        extra()
+    }
+}
+
+@Composable
+private fun Action(icon: ImageVector, title: String, sub: String, click: () -> Unit) {
+    Box(Modifier.fillMaxWidth().clickable(onClick = click).padding(14.dp)) { Heading(icon, title, sub) }
+}
+
+@Composable
+private fun About(visit: (String) -> Unit) {
+    val repo = "https://github.com/BlazeFTL/Media-Grabber"
+    Column(Modifier.padding(14.dp), Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))) {
+                Image(painterResource(R.drawable.icon_bg), null, Modifier.fillMaxSize())
+                Image(painterResource(R.drawable.icon_fg), null, Modifier.fillMaxSize().scale(1.3f))
+            }
+            Column(Modifier.padding(start = 14.dp)) {
+                Text("Media Grabber", style = MaterialTheme.typography.titleMedium)
+                Text("Version ${Updater.current}", style = MaterialTheme.typography.bodySmall)
             }
         }
+        Text("An Android browser with built-in ad blocking and a fast video downloader.")
+        listOf("Finds MP4, WEBM and HLS streams and subtitles", "Multi-connection downloads with pause and resume",
+            "uBlock Origin and popup blocker built in", "GeckoView browser with tabs, history and bookmarks"
+        ).forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
+        Text("Built with GeckoView, uBlock Origin, youtubedl-android, yt-dlp, NewPipeExtractor, Media3 and Jetpack Compose.",
+            style = MaterialTheme.typography.bodySmall)
+        Text("Download only content you have the right to save.", style = MaterialTheme.typography.bodySmall)
     }
-}
-
-@Composable
-private fun UpdateCard(icon: ImageVector, name: String, state: String, button: String, busy: Boolean,
-                       click: () -> Unit, extra: @Composable ColumnScope.() -> Unit) {
-    Surface(Modifier.fillMaxWidth(), shape = group(first = true, last = true), color = Color.White) {
-        Column(Modifier.padding(14.dp), Arrangement.spacedBy(12.dp)) {
-            Heading(icon, name, state)
-            extra()
-            AccentButton(click, Modifier.fillMaxWidth().height(48.dp), enabled = !busy) { Text(button) }
-        }
-    }
-}
-
-@Composable
-private fun Erase(shape: RoundedCornerShape, icon: ImageVector, title: String, sub: String, click: () -> Unit) {
-    Surface(click, Modifier.fillMaxWidth(), shape = shape, color = Color.White) {
-        Box(Modifier.padding(14.dp)) { Heading(icon, title, sub) }
-    }
+    HorizontalDivider()
+    Action(Icons.Rounded.Code, "Source code", "github.com/BlazeFTL/Media-Grabber") { visit(repo) }
+    HorizontalDivider()
+    Action(Icons.Rounded.NewReleases, "Releases", "Download APKs") { visit("$repo/releases/latest") }
 }
