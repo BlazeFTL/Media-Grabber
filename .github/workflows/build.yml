@@ -34,12 +34,14 @@ jobs:
       - name: Version
         run: |
           V=$(tr -d '[:space:]' < version.txt)
-          if [ "${{ inputs.bump }}" = "true" ]; then
+          if [ -z "$(git tag -l 'v*')" ]; then
+            V=1.0.0
+          elif [ "${{ inputs.bump }}" = "true" ]; then
             IFS=. read -r a b c <<< "$V"
             n=$((a * 100 + b * 10 + c + 1))
             V="$((n / 100)).$((n / 10 % 10)).$((n % 10))"
-            echo "$V" > version.txt
           fi
+          echo "$V" > version.txt
           echo "VERSION=$V" >> "$GITHUB_ENV"
           if [ "${{ inputs.release }}" = "true" ] && git rev-parse -q --verify "refs/tags/v$V" > /dev/null; then
             echo "::error::v$V is already released. Tick 'Bump version'."
@@ -79,15 +81,27 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq optipng
           find app/src/main -name '*.png' -exec optipng -quiet -o2 {} +
-      - run: gradle assembleRelease
-      - run: cp app/build/outputs/apk/release/app-release.apk "MediaGrabber-v$VERSION.apk"
+      - name: Build
+        run: |
+          ABIS=arm64-v8a
+          if [ "${{ inputs.release }}" = "true" ]; then
+            ABIS="arm64-v8a armeabi-v7a x86_64"
+          fi
+          mkdir apk
+          for abi in $ABIS; do
+            rm -rf app/build/outputs/apk
+            ABI=$abi gradle assembleRelease
+            cp app/build/outputs/apk/release/app-release.apk "apk/MediaGrabber-v$VERSION-$abi.apk"
+          done
       - uses: actions/upload-artifact@v7
+        if: ${{ !inputs.release }}
         with:
-          path: MediaGrabber-v${{ env.VERSION }}.apk
+          path: apk/MediaGrabber-v${{ env.VERSION }}-arm64-v8a.apk
           archive: false
       - name: Commit version
-        if: inputs.bump
+        if: inputs.bump || inputs.release
         run: |
+          git diff --quiet version.txt && exit 0
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "Bump version to $VERSION" version.txt
@@ -110,5 +124,5 @@ jobs:
               echo "**Full changelog:** $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$prev...v$VERSION"
             fi
           } > notes.md
-          gh release create "v$VERSION" "MediaGrabber-v$VERSION.apk" --target "$(git rev-parse HEAD)" \
+          gh release create "v$VERSION" apk/*.apk --target "$(git rev-parse HEAD)" \
             --title "Media Grabber v$VERSION" --notes-file notes.md

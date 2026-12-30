@@ -5,6 +5,7 @@ plugins {
 }
 val appVersion = rootProject.file("version.txt").readText().trim()
 val shrink = System.getenv("SHRINK") != "false"
+val abi = System.getenv("ABI")?.takeIf { it.isNotEmpty() } ?: "arm64-v8a"
 val newpipe = System.getenv("NEWPIPE")?.takeIf { it.isNotEmpty() } ?: "v0.27.2"
 android {
     namespace = "com.blazeftl.grabber"
@@ -16,7 +17,8 @@ android {
         versionCode = appVersion.split(".").fold(0) { code, part -> code * 10 + part.toInt() }
         versionName = appVersion
         buildConfigField("String", "NEWPIPE", "\"$newpipe\"")
-        ndk { abiFilters += "arm64-v8a" }
+        buildConfigField("String", "ABI", "\"$abi\"")
+        ndk { abiFilters += abi }
         if (shrink) resourceConfigurations += "en"
     }
     signingConfigs { create("ci") {
@@ -51,5 +53,5 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.10.1")
-    implementation("org.mozilla.geckoview:geckoview-arm64-v8a:140.+")
+    implementation("org.mozilla.geckoview:geckoview-$abi:140.+")
 }

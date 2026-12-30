@@ -8,7 +8,7 @@
   <a href="https://github.com/BlazeFTL/Media-Grabber/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/BlazeFTL/Media-Grabber/build.yml?style=for-the-badge&label=Build" alt="Build status"></a>
   <br>
   <img src="https://img.shields.io/badge/Android-11%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 11+">
-  <img src="https://img.shields.io/badge/ABI-arm64--v8a-455A64?style=flat-square" alt="arm64-v8a">
+  <img src="https://img.shields.io/badge/ABI-arm64%20%7C%20armv7%20%7C%20x86__64-455A64?style=flat-square" alt="arm64-v8a, armeabi-v7a, x86_64">
   <img src="https://img.shields.io/badge/Kotlin-2.1-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.1">
   <img src="https://img.shields.io/badge/Jetpack_Compose-Material_3-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose">
 </p>
@@ -86,12 +86,12 @@
 
 <h2 id="install"><img src="docs/icons/install.svg" width="28" align="top" alt=""> Install</h2>
 
-1. Get the APK from [Releases](https://github.com/BlazeFTL/Media-Grabber/releases/latest).
+1. Get the APK for your device (`arm64-v8a` for most phones) from [Releases](https://github.com/BlazeFTL/Media-Grabber/releases/latest).
 2. Allow installs from your browser or file manager.
 3. Allow **All files access** so downloads can be saved to your chosen folder.
 
 > [!NOTE]
-> Requires Android 11 or newer on an `arm64-v8a` device. DRM-protected streams are not supported.
+> Requires Android 11 or newer on an `arm64-v8a`, `armeabi-v7a` or `x86_64` device. DRM-protected streams are not supported.
 
 <h2 id="build"><img src="docs/icons/build.svg" width="28" align="top" alt=""> Build</h2>
 

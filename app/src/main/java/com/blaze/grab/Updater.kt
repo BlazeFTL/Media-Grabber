@@ -74,7 +74,7 @@ object Updater {
                 val root = JSONObject(Http.text(API, headers))
                 val assets = root.getJSONArray("assets")
                 val apk = (0 until assets.length()).map { assets.getJSONObject(it) }
-                    .firstOrNull { it.getString("name").endsWith(".apk") }?.getString("browser_download_url").orEmpty()
+                    .firstOrNull { it.getString("name").endsWith("-${BuildConfig.ABI}.apk") }?.getString("browser_download_url").orEmpty()
                 val notes = if (root.isNull("body")) "" else root.getString("body")
                 Release(root.getString("tag_name").removePrefix("v"),
                     notes.substringBefore("## Changed files").replace(Regex("(?m)^#+ *|\\*\\*"), "").trim(), apk)
