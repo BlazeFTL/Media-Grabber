@@ -52,7 +52,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 object Config {
-    private val values = mutableStateMapOf("connections" to 8, "parallel" to 3, "limit" to 0, "retries" to 3, "sort" to 0, "min" to 0, "theme" to 0, "check" to 7, "popups" to 1, "ytchannel" to 0, "npchannel" to 0)
+    private val values = mutableStateMapOf("connections" to 8, "parallel" to 3, "limit" to 0, "retries" to 3, "sort" to 0, "min" to 0, "theme" to 0, "check" to 7, "popups" to 1, "ytchannel" to 0, "npchannel" to 0, "detect" to 1)
     private var prefs: SharedPreferences? = null
     private var busy = 0
     private var window = 0L

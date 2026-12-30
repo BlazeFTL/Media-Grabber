@@ -1,6 +1,9 @@
 package com.blazeftl.grabber
 
+import android.app.Activity
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.view.WindowInsetsController
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.graphics.Bitmap
@@ -8,6 +11,11 @@ import android.widget.Toast
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.draw.clip
+import androidx.compose.animation.core.Animatable
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.sign
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -131,6 +139,45 @@ fun Browser() {
         }
     }
 
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val slide = remember { Animatable(0f) }
+    fun neighbor(x: Float): Tab? {
+        val list = Engine.tabs.filter { !it.hidden }
+        val i = list.indexOf(Engine.current)
+        return if (i < 0 || x == 0f) null else list.getOrNull(if (x < 0) i + 1 else i - 1)
+    }
+    val swipe = if (editing) Modifier else Modifier.horizontalSwipe(
+        { x -> scope.launch { slide.snapTo(if (neighbor(x) != null) x else x / 5) } },
+        { x, speed ->
+            val far = with(density) { abs(x) > 64.dp.toPx() || (abs(speed) > 500.dp.toPx() && speed * x > 0) }
+            val next = neighbor(x).takeIf { far }
+            scope.launch {
+                if (next != null) {
+                    snap()
+                    Engine.select(next)
+                    slide.snapTo(with(density) { -sign(x) * 160.dp.toPx() })
+                }
+                slide.animateTo(0f)
+            }
+        })
+
+    LaunchedEffect(Engine.fullscreen, Engine.portrait) {
+        val activity = context as? Activity ?: return@LaunchedEffect
+        activity.requestedOrientation = when {
+            !Engine.fullscreen -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            Engine.portrait -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+        activity.window.insetsController?.let {
+            val bars = android.view.WindowInsets.Type.systemBars()
+            if (Engine.fullscreen) {
+                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                it.hide(bars)
+            } else it.show(bars)
+        }
+    }
+
     LaunchedEffect(tab, tab.progress == 100) { if (tab.progress == 100) { delay(700); snap() } }
     LaunchedEffect(tab) { focus.clearFocus() }
     LaunchedEffect(editing) { if (editing) { delay(80); field = end(tab.url) } }
@@ -147,7 +194,7 @@ fun Browser() {
 
     Scaffold(
         topBar = {
-            if (!Engine.fullscreen) Column(Modifier.background(MaterialTheme.colorScheme.surface).statusBarsPadding()) {
+            if (!Engine.fullscreen) Column(swipe.background(MaterialTheme.colorScheme.surface).statusBarsPadding()) {
                 val running = Downloads.jobs.count { it.running }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
                     if (!editing) BadgeButton("", { home() }) { Icon(Icons.Rounded.Home, "Home") }
@@ -159,7 +206,7 @@ fun Browser() {
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
                             keyboardActions = KeyboardActions(onGo = { val input = field.text; focus.clearFocus(); Engine.load(input) }),
-                            modifier = Modifier.fillMaxSize().onFocusChanged {
+                            modifier = Modifier.fillMaxSize().offset { IntOffset(slide.value.roundToInt(), 0) }.onFocusChanged {
                                 if (it.isFocused && !editing) field = end(tab.url)
                                 editing = it.isFocused
                             },
@@ -224,6 +271,9 @@ fun Browser() {
                                 MenuItem(Icons.Outlined.Laptop, "Desktop site", state = if (tab.desktop) "On" else "Off") {
                                     menu = false; Engine.desktop(tab, !tab.desktop)
                                 }
+                                MenuItem(Icons.Outlined.OndemandVideo, "Media detection", state = if (Engine.detecting) "On" else "Off") {
+                                    menu = false; Engine.detect(!Engine.detecting)
+                                }
                                 HorizontalDivider()
                                 if (Config["popups"] == 1) MenuItem(Icons.Outlined.Block, "Popup rules") { menu = false; sheet = "rules" }
                                 MenuItem(Icons.Outlined.Settings, "Settings") { menu = false; sheet = "settings" }
@@ -235,7 +285,7 @@ fun Browser() {
             }
         },
         floatingActionButton = {
-            if (!Engine.fullscreen && !editing && tab.url.startsWith("http") &&
+            if (!Engine.fullscreen && !editing && Engine.detecting && tab.url.startsWith("http") &&
                 (found.isNotEmpty() || YtDlp.supports(tab.url)))
                 BadgedBox(modifier = Modifier.offset { IntOffset(shift.x.roundToInt(), shift.y.roundToInt()) }
                     .pointerInput(tab, tab.url, tab.loads) {

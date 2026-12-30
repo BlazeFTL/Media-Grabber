@@ -92,6 +92,10 @@ object Engine {
     var fullscreen by mutableStateOf(false)
     var opened by mutableIntStateOf(0)
         private set
+    var portrait by mutableStateOf(false)
+        private set
+    private var sniffer: WebExtension? = null
+    val detecting get() = Config["detect"] == 1
     private var allowed = ""
     private var scripted = ""
     private var uboExt: WebExtension? = null
@@ -115,15 +119,37 @@ object Engine {
                 })
                 tabs.forEach { attach(it) } }, { uboError = it?.message ?: "failed to load" })
         ext.ensureBuiltIn("resource://android/assets/sniffer/", "sniffer@blazeftl.grabber").accept { e ->
+            sniffer = e
             e?.setMessageDelegate(object : WebExtension.MessageDelegate {
                 override fun onMessage(nativeApp: String, message: Any, sender: WebExtension.MessageSender): GeckoResult<Any>? {
                     val j = message as? JSONObject ?: return null
+                    if (!detecting) return null
                     if (j.optBoolean("sub")) Detector.subtitle(Sub(j.getString("url"), j.optString("page"), j.optString("headers", "{}"), j.optString("lang")))
                     else Detector.found(j.getString("url"), j.optString("page"), j.optString("headers", "{}"), j.optBoolean("hls"), j.optLong("size"))
                     return null
                 }
             }, "browser")
-            tabs.forEach { if (it.url.startsWith("http")) it.session.loadUri(it.url) }
+            sniff { if (detecting) tabs.forEach { if (it.url.startsWith("http")) it.session.loadUri(it.url) } }
+        }
+    }
+
+    private fun sniff(done: () -> Unit) {
+        val e = sniffer ?: return
+        val controller = runtime.webExtensionController
+        val source = WebExtensionController.EnableSource.APP
+        (if (detecting) controller.enable(e, source) else controller.disable(e, source))
+            .accept({ x -> x?.let { sniffer = it }; done() }, { done() })
+    }
+
+    fun detect(on: Boolean) {
+        Config.set("detect", if (on) 1 else 0)
+        sniff {
+            val t = current
+            if (on && detecting && t != null && t.url.startsWith("http")) {
+                YouTube.load(t.url)
+                Facebook.load(t.url)
+                t.session.reload()
+            }
         }
     }
 
@@ -240,8 +266,10 @@ object Engine {
         s.navigationDelegate = object : NavigationDelegate {
             override fun onLocationChange(session: GeckoSession, url: String?, perms: MutableList<PermissionDelegate.ContentPermission>, hasUserGesture: Boolean) {
                 t.url = url?.takeIf { it != "about:blank" } ?: ""
-                YouTube.load(t.url)
-                Facebook.load(t.url)
+                if (detecting) {
+                    YouTube.load(t.url)
+                    Facebook.load(t.url)
+                }
                 if (t == current && t.url.startsWith("http")) Store.history.add(t.url, "")
             }
             override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) { t.back = canGoBack }
@@ -307,7 +335,10 @@ object Engine {
                 t.title = title ?: t.url
                 if (t == current && t.url.startsWith("http")) Store.history.title(t.url, t.title)
             }
-            override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) { fullscreen = fullScreen }
+            override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
+                fullscreen = fullScreen
+                if (!fullScreen) portrait = false
+            }
             override fun onCloseRequest(session: GeckoSession) { close(t) }
             override fun onExternalResponse(session: GeckoSession, response: org.mozilla.geckoview.WebResponse) {
                 if (t.url.startsWith("moz-extension:")) Transfer.save(response) else response.body?.close()
@@ -315,6 +346,11 @@ object Engine {
             override fun onContextMenu(session: GeckoSession, screenX: Int, screenY: Int, element: ContentDelegate.ContextElement) {
                 val url = element.linkUri?.takeIf { it.isNotEmpty() } ?: return
                 if (t == current) link = LinkMenu(url, element.textContent?.trim().orEmpty())
+            }
+        }
+        s.mediaSessionDelegate = object : MediaSession.Delegate {
+            override fun onFullscreen(session: GeckoSession, mediaSession: MediaSession, enabled: Boolean, meta: MediaSession.ElementMetadata?) {
+                if (t == current) portrait = enabled && meta != null && meta.height > meta.width
             }
         }
         s.progressDelegate = object : ProgressDelegate {
@@ -344,6 +380,11 @@ object Engine {
 
     fun select(t: Tab) {
         val ext = runtime.webExtensionController
+        if (current != t && fullscreen) {
+            current?.session?.exitFullScreen()
+            fullscreen = false
+            portrait = false
+        }
         current?.takeIf { it != t && it.session.isOpen }?.let { ext.setTabActive(it.session, false); it.session.setActive(false) }
         current = t
         t.hidden = false
