@@ -73,6 +73,7 @@ object Config {
         prefs = p
         chosen = p.getString("folder", "") ?: ""
         values.keys.toList().forEach { values[it] = p.getInt(it, values.getValue(it)) }
+        values["connections"] = values.getValue("connections").coerceAtMost(32)
     }
     operator fun get(key: String) = values.getValue(key)
     fun set(key: String, value: Int) {
@@ -481,10 +482,6 @@ fun SettingsPage(close: () -> Unit) {
             }
         }
         item {
-            Group("Updates", Icons.Rounded.SystemUpdate, isOpen("Updates"), { flip("Updates") },
-                if (Updater.release != null) "App update available" else "") { Updates() }
-        }
-        item {
             Group("Downloads", Icons.Rounded.Download, isOpen("Downloads"), { flip("Downloads") }) {
                 Action(Icons.Rounded.Folder, "Download folder", Config.folder) {
                     if (Environment.isExternalStorageManager()) pick.launch(null)
@@ -496,7 +493,7 @@ fun SettingsPage(close: () -> Unit) {
                     Action(Icons.Rounded.RestartAlt, "Use default folder", "Download") { Config.folder = "" }
                 }
                 HorizontalDivider()
-                Range(Icons.Rounded.Hub, "Connections per download", "More can be faster", "connections", 1..64)
+                Range(Icons.Rounded.Hub, "Connections per download", "More can be faster", "connections", 1..32)
                 HorizontalDivider()
                 Range(Icons.Rounded.DynamicFeed, "Simultaneous downloads", "Others wait in the queue", "parallel", 1..10)
                 HorizontalDivider()
@@ -513,6 +510,10 @@ fun SettingsPage(close: () -> Unit) {
                 HorizontalDivider()
                 Action(Icons.Rounded.Cached, "Clear cache", "Cached pages, images and site icons") { ask = "cache" }
             }
+        }
+        item {
+            Group("Updates", Icons.Rounded.SystemUpdate, isOpen("Updates"), { flip("Updates") },
+                if (Updater.release != null) "App update available" else "") { Updates() }
         }
         item {
             Group("About", Icons.Rounded.Info, isOpen("About"), { flip("About") }) { About(::visit) }

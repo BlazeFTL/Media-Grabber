@@ -54,7 +54,7 @@
 
 ### <img src="docs/icons/download.svg" width="28" align="top" alt=""> Downloader
 
-- 1 to 64 connections per download, up to 10 downloads at once
+- 1 to 32 connections per download, up to 10 downloads at once
 - Pause, resume and automatic retries, also from the notification
 - Merges HLS (including AES-128) and separate audio/video tracks
 - Speed limit, custom folder and rename before saving
